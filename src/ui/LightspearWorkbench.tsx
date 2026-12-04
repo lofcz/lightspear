@@ -1,131 +1,114 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import * as Tooltip from "@radix-ui/react-tooltip";
 import {
-  ArrowUpRight,
-  Bot,
-  Camera,
-  Circle,
-  CircleDot,
-  Compass,
-  CornerDownRight,
-  Crosshair,
+  AlertCircle,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ChevronsLeft,
+  ChevronsRight,
+  CornerDownLeft,
   Download,
-  Equal,
-  FlipHorizontal,
-  FunctionSquare,
-  GitCommitHorizontal,
-  Grid,
+  Globe,
   Home,
+  Keyboard,
   Minus,
-  MousePointer,
-  MoveUpRight,
-  Pentagon,
   Plus,
   Redo2,
-  Ruler,
-  Shapes,
-  Slash,
-  Split,
-  Square,
+  Settings,
   Trash2,
-  TriangleRight,
   Undo2,
-  ZoomIn,
-  ZoomOut,
+  Wrench,
 } from "lucide-react";
 import "mathlive";
 import type { MathfieldElement } from "mathlive";
+import { EuclidianMode } from "../engine/types";
 import { mountLightspear } from "../embed";
 import type {
-  LightspearAgentCommand,
   LightspearBridgeEvent,
   LightspearController,
+  LightspearObjectPatch,
   LightspearSceneSnapshot,
+  LightspearViewBounds,
 } from "../bridge/types";
+import { useI18nContext } from "../i18n/i18n-react";
+import { SUPPORTED_LOCALES, type Locales } from "../i18n/locale";
 import {
   DEMO_PRESETS,
-  GEOMETRY_TOOLS,
-  TOOL_GROUPS,
-  type GeometryToolDef,
+  findToolByMode,
+  findToolByShortcut,
+  type DemoPresetId,
 } from "./toolsCatalog";
 import { MathRow } from "./MathRow";
+import { GeometryToolbar } from "./components/GeometryToolbar";
+import { GraphSettingsPopover } from "./components/GraphSettingsPopover";
 
-type SidebarTab = "algebra" | "tools" | "agent";
-
-const DEFAULT_AGENT_BATCH = JSON.stringify(
-  [
-    { type: "objects.eval", payload: { command: "P = (2, 1)" } },
-    { type: "objects.eval", payload: { command: "Q = (-2, 2)" } },
-    { type: "objects.eval", payload: { command: "seg = Segment(P, Q)" } },
-    { type: "objects.update", payload: { name: "seg", patch: { color: "#9333ea", lineThickness: 4 } } },
-  ],
-  null,
-  2,
-);
-
-function ToolIcon({ name }: { name: GeometryToolDef["icon"] }) {
-  const props = { size: 16, strokeWidth: 2 };
-  switch (name) {
-    case "mouse-pointer":
-      return <MousePointer {...props} />;
-    case "circle-dot":
-      return <CircleDot {...props} />;
-    case "minus":
-      return <Minus {...props} />;
-    case "slash":
-      return <Slash {...props} />;
-    case "move-up-right":
-      return <MoveUpRight {...props} />;
-    case "arrow-up-right":
-      return <ArrowUpRight {...props} />;
-    case "pentagon":
-      return <Pentagon {...props} />;
-    case "circle":
-      return <Circle {...props} />;
-    case "compass":
-      return <Compass {...props} />;
-    case "crosshair":
-      return <Crosshair {...props} />;
-    case "git-commit-horizontal":
-      return <GitCommitHorizontal {...props} />;
-    case "corner-down-right":
-      return <CornerDownRight {...props} />;
-    case "equal":
-      return <Equal {...props} />;
-    case "split":
-      return <Split {...props} />;
-    case "triangle-right":
-      return <TriangleRight {...props} />;
-    case "ruler":
-      return <Ruler {...props} />;
-    case "square":
-      return <Square {...props} />;
-    case "flip-horizontal":
-      return <FlipHorizontal {...props} />;
-    case "trash-2":
-      return <Trash2 {...props} />;
-  }
+export interface LightspearWorkbenchProps {
+  assetBaseUrl?: string;
+  locale: Locales;
+  onLocaleChange: (locale: Locales) => void;
 }
 
-export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { assetBaseUrl?: string }) {
+const DEFAULT_BOUNDS: LightspearViewBounds = {
+  xmin: -10,
+  xmax: 10,
+  ymin: -6,
+  ymax: 6,
+};
+
+const LOCALE_META: Record<Locales, { code: string; nativeName: string }> = {
+  en: { code: "EN", nativeName: "English" },
+  cs: { code: "CS", nativeName: "Čeština" },
+  sk: { code: "SK", nativeName: "Slovenčina" },
+  pl: { code: "PL", nativeName: "Polski" },
+};
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "MATH-FIELD") {
+    return true;
+  }
+  if (target.isContentEditable) return true;
+  if (target.closest("math-field, input, textarea, [contenteditable='true']")) {
+    return true;
+  }
+  return false;
+}
+
+export function LightspearWorkbench({
+  assetBaseUrl = "/engine/webSimple",
+  locale,
+  onLocaleChange,
+}: LightspearWorkbenchProps) {
+  const { LL, setLocale: setI18nLocale } = useI18nContext();
+
+  useEffect(() => {
+    setI18nLocale(locale);
+  }, [locale, setI18nLocale]);
+
   const hostRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<LightspearController | null>(null);
   const newInputRef = useRef<MathfieldElement | null>(null);
+  const newRowRef = useRef<HTMLDivElement | null>(null);
 
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [tab, setTab] = useState<SidebarTab>("algebra");
   const [scene, setScene] = useState<LightspearSceneSnapshot | null>(null);
-  const [activeMode, setActiveMode] = useState<number>(0);
-  const [gridOn, setGridOn] = useState(true);
-  const [axesOn, setAxesOn] = useState(true);
-  const [evalError, setEvalError] = useState<string | null>(null);
+  const [activeMode, setActiveMode] = useState<number>(EuclidianMode.MOVE);
 
-  // Agent tab state
-  const [agentJson, setAgentJson] = useState(DEFAULT_AGENT_BATCH);
-  const [agentOutput, setAgentOutput] = useState<string>("");
-  const [dryRun, setDryRun] = useState(false);
-  const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
-  const [eventLog, setEventLog] = useState<string[]>([]);
+  // Header & sidebar UI state
+  const [customTitle, setCustomTitle] = useState<string | null>(null);
+  const [activePresetId, setActivePresetId] = useState<DemoPresetId | null>("quadratic");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [editListMode, setEditListMode] = useState(false);
+  const [activeRowName, setActiveRowName] = useState<string | null>(null);
+  const [newRowFocused, setNewRowFocused] = useState(false);
+  const [newRowEmpty, setNewRowEmpty] = useState(true);
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const [keypadOpen, setKeypadOpen] = useState(false);
 
   const refreshScene = useCallback(() => {
     const ctrl = controllerRef.current;
@@ -133,9 +116,9 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
     const snap = ctrl.getState();
     setScene(snap);
     setActiveMode(snap.mode);
-    setGridOn(snap.gridVisible);
   }, []);
 
+  // Mount math engine & load default Quadratic Explorer preset
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
@@ -157,14 +140,10 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
           return;
         }
         controllerRef.current = controller;
-        // Expose controller on window for browser automation & debugging
+        // Expose controller silently on window for host integration & E2E automation
         (window as unknown as Record<string, unknown>).__lightspear = controller;
 
         unsub = controller.subscribe((ev: LightspearBridgeEvent) => {
-          setEventLog((prev) => [
-            `${new Date().toLocaleTimeString()} ${ev.type}${ev.objectName ? ` (${ev.objectName})` : ""}${ev.mode !== undefined ? ` mode=${ev.mode}` : ""}`,
-            ...prev.slice(0, 29),
-          ]);
           if (ev.type === "modeChanged" && ev.mode !== undefined) {
             setActiveMode(ev.mode);
           } else if (
@@ -174,15 +153,20 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
             ev.type === "objectUpdated" ||
             ev.type === "objectRenamed"
           ) {
-            setScene(controller.getState());
+            const snap = controller.getState();
+            setScene(snap);
+            setActiveMode(snap.mode);
           }
         });
 
         setStatus("ready");
 
-        // Load initial Quadratic Explorer demo
         await controller.executeBatch(DEMO_PRESETS[0].commands, { atomic: true });
-        setScene(controller.getState());
+        if (!cancelled) {
+          const snap = controller.getState();
+          setScene(snap);
+          setActiveMode(snap.mode);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -199,7 +183,71 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
     };
   }, [assetBaseUrl]);
 
-  const handleAddExpression = async () => {
+  // Keep newRowEmpty synced reliably with MathLive's native DOM input event
+  useEffect(() => {
+    const mf = newInputRef.current;
+    if (!mf) return;
+
+    const handleInput = () => {
+      const value = mf.getValue("latex-without-placeholders").trim();
+      setNewRowEmpty(value.length === 0);
+      setEvalError(null);
+    };
+
+    mf.addEventListener("input", handleInput);
+    return () => {
+      mf.removeEventListener("input", handleInput);
+    };
+  }, [sidebarCollapsed]);
+
+  // Sync keypad state with MathLive virtual keyboard visibility changes
+  useEffect(() => {
+    const kbd = window.mathVirtualKeyboard;
+    if (!kbd) return;
+
+    const handleGeometryChange = () => {
+      setKeypadOpen(Boolean(kbd.visible));
+    };
+
+    kbd.addEventListener("geometrychange", handleGeometryChange);
+    return () => {
+      kbd.removeEventListener("geometrychange", handleGeometryChange);
+    };
+  }, []);
+
+  const handleSelectTool = useCallback(async (mode: number) => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    setActiveMode(mode);
+    await ctrl.tools.setMode(mode, { source: "ui" });
+  }, []);
+
+  // Global keyboard shortcuts for geometry tools (when not typing in inputs or math-fields)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (status !== "ready") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void handleSelectTool(EuclidianMode.MOVE);
+        return;
+      }
+
+      if (e.key.length !== 1) return;
+      const tool = findToolByShortcut(e.key);
+      if (tool) {
+        e.preventDefault();
+        void handleSelectTool(tool.mode);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [status, handleSelectTool]);
+
+  const handleAddExpression = useCallback(async () => {
     const ctrl = controllerRef.current;
     const mf = newInputRef.current;
     if (!ctrl || !mf) return;
@@ -208,61 +256,64 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
     setEvalError(null);
     const res = await ctrl.objects.evalLatex(latex, { source: "ui" });
     if (!res.ok) {
-      setEvalError(res.errors?.[0]?.message ?? "Could not evaluate expression");
+      setEvalError(res.errors?.[0]?.message ?? LL.sidebar.evalError());
       return;
     }
     mf.value = "";
+    setNewRowEmpty(true);
     refreshScene();
-  };
+  }, [LL, refreshScene]);
 
-  const handleSelectTool = async (mode: number) => {
-    const ctrl = controllerRef.current;
-    if (!ctrl) return;
-    await ctrl.tools.setMode(mode, { source: "ui" });
-    setActiveMode(mode);
-  };
+  const handleFocusNewRow = useCallback(() => {
+    setActiveRowName(null);
+    setNewRowFocused(true);
+    newRowRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    newInputRef.current?.focus();
+  }, []);
 
-  const handleLoadPreset = async (presetId: string) => {
-    const ctrl = controllerRef.current;
-    const preset = DEMO_PRESETS.find((p) => p.id === presetId);
-    if (!ctrl || !preset) return;
-    setEvalError(null);
-    await ctrl.executeBatch(preset.commands, { atomic: true });
-    refreshScene();
-  };
-
-  const handleZoom = async (factor: number) => {
-    const ctrl = controllerRef.current;
-    if (!ctrl) return;
-    // Zoom around origin / current view via ZoomIn command
-    await ctrl.objects.eval(`ZoomIn(${factor})`, { source: "ui", commit: false });
-  };
-
-  const handleRunAgentJson = async () => {
-    const ctrl = controllerRef.current;
-    if (!ctrl) return;
-    try {
-      const parsed = JSON.parse(agentJson) as LightspearAgentCommand | LightspearAgentCommand[];
-      const result = Array.isArray(parsed)
-        ? await ctrl.executeBatch(parsed, { atomic: true, dryRun })
-        : await ctrl.execute({ ...parsed, meta: { ...parsed.meta, dryRun, source: "agent" } });
-      setAgentOutput(JSON.stringify(result, null, 2));
+  const handleLoadPreset = useCallback(
+    async (presetId: DemoPresetId) => {
+      const ctrl = controllerRef.current;
+      const preset = DEMO_PRESETS.find((p) => p.id === presetId);
+      if (!ctrl || !preset) return;
+      setEvalError(null);
+      setEditListMode(false);
+      setActiveRowName(null);
+      setActivePresetId(presetId);
+      setCustomTitle(null);
+      await ctrl.executeBatch(preset.commands, { atomic: true });
       refreshScene();
-    } catch (err) {
-      setAgentOutput(`JSON parse error: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
+    },
+    [refreshScene],
+  );
 
-  const handleCaptureScreenshot = async () => {
+  const handleDeleteAll = useCallback(async () => {
     const ctrl = controllerRef.current;
     if (!ctrl) return;
-    const res = await ctrl.view.screenshot({ scale: 1.5, transparent: false });
-    if (res.ok && res.data) {
-      setScreenshotUrl(res.data.dataUrl);
-    }
-  };
+    await ctrl.scene.clear();
+    setActiveRowName(null);
+    setEditListMode(false);
+    refreshScene();
+  }, [refreshScene]);
 
-  const handleDownloadGgb = async () => {
+  const handleZoom = useCallback(
+    async (factor: number) => {
+      const ctrl = controllerRef.current;
+      if (!ctrl) return;
+      await ctrl.objects.eval(`ZoomIn(${factor})`, { source: "ui", commit: false });
+      refreshScene();
+    },
+    [refreshScene],
+  );
+
+  const handleResetView = useCallback(async () => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    await ctrl.view.reset({ source: "ui" });
+    refreshScene();
+  }, [refreshScene]);
+
+  const handleDownloadGgb = useCallback(async () => {
     const ctrl = controllerRef.current;
     if (!ctrl) return;
     const res = await ctrl.io.exportGgb();
@@ -277,118 +328,350 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
     a.download = "lightspear-construction.ggb";
     a.click();
     URL.revokeObjectURL(url);
-  };
+  }, []);
 
-  const activeTool = GEOMETRY_TOOLS.find((t) => t.mode === activeMode);
+  const handleDownloadPng = useCallback(async () => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    const res = await ctrl.view.screenshot({ scale: 2, transparent: false });
+    if (!res.ok || !res.data?.dataUrl) return;
+    const a = document.createElement("a");
+    a.href = res.data.dataUrl;
+    a.download = "lightspear-graph.png";
+    a.click();
+  }, []);
+
+  const handleToggleKeypad = useCallback(() => {
+    const kbd = window.mathVirtualKeyboard;
+    if (!kbd) return;
+    if (kbd.visible) {
+      kbd.hide();
+      setKeypadOpen(false);
+    } else {
+      if (!document.activeElement || document.activeElement.tagName !== "MATH-FIELD") {
+        newInputRef.current?.focus();
+      }
+      kbd.show();
+      setKeypadOpen(true);
+    }
+  }, []);
+
+  const displayedTitle =
+    customTitle !== null
+      ? customTitle
+      : activePresetId && activePresetId !== "blank"
+        ? LL.presets[activePresetId].title()
+        : LL.app.untitledGraph();
+
+  const activeTool = findToolByMode(activeMode);
+  const objects = scene?.objects ?? [];
+  const gridVisible = scene?.gridVisible ?? true;
+  const axesVisible = scene?.axesVisible ?? { x: true, y: true };
+  const bounds = scene?.bounds ?? DEFAULT_BOUNDS;
+  const isReady = status === "ready";
 
   return (
     <div className="ls-shell">
+      {/* Slim Dark Desmos-Style Header */}
       <header className="ls-header">
-        <div className="ls-brand">
-          <span className="ls-brand-mark">LS</span>
-          <span className="ls-brand-name">Lightspear</span>
+        <div className="ls-header-left">
+          <span className="ls-brand-mark" aria-hidden="true">
+            LS
+          </span>
+
+          <input
+            type="text"
+            className="ls-title-input"
+            value={displayedTitle}
+            placeholder={LL.app.untitledGraph()}
+            aria-label={LL.app.untitledGraph()}
+            onChange={(e) => setCustomTitle(e.target.value)}
+            onBlur={() => {
+              if (customTitle !== null && customTitle.trim() === "") {
+                setCustomTitle(null);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === "Escape") {
+                e.currentTarget.blur();
+              }
+            }}
+          />
+
+          <span className="ls-header-divider" aria-hidden="true" />
+
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button type="button" className="ls-header-btn" disabled={!isReady}>
+                <BookOpen size={14} />
+                <span>{LL.app.examples()}</span>
+                <ChevronDown size={13} />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                className="ls-dropdown-content ls-presets-menu"
+                align="start"
+                sideOffset={6}
+              >
+                <DropdownMenu.Label className="ls-dropdown-label">
+                  {LL.app.examples()}
+                </DropdownMenu.Label>
+                {DEMO_PRESETS.map((preset) => {
+                  const isCurrent = activePresetId === preset.id;
+                  return (
+                    <DropdownMenu.Item
+                      key={preset.id}
+                      className={`ls-dropdown-item ls-preset-item ${isCurrent ? "active" : ""}`}
+                      onSelect={() => void handleLoadPreset(preset.id)}
+                    >
+                      <span className="ls-preset-title">
+                        {LL.presets[preset.i18nKey].title()}
+                      </span>
+                      <span className="ls-preset-subtitle">
+                        {LL.presets[preset.i18nKey].subtitle()}
+                      </span>
+                    </DropdownMenu.Item>
+                  );
+                })}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
         </div>
 
-        <div className="ls-presets">
-          {DEMO_PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className="ls-preset-btn"
-              title={p.subtitle}
-              onClick={() => void handleLoadPreset(p.id)}
-            >
-              {p.title}
-            </button>
-          ))}
-        </div>
+        <div className="ls-header-right">
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                className="ls-header-btn"
+                aria-label={LL.app.language()}
+              >
+                <Globe size={14} />
+                <span className="ls-locale-code">{LOCALE_META[locale].code}</span>
+                <ChevronDown size={12} />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                className="ls-dropdown-content ls-locale-menu"
+                align="end"
+                sideOffset={6}
+              >
+                <DropdownMenu.Label className="ls-dropdown-label">
+                  {LL.app.language()}
+                </DropdownMenu.Label>
+                {SUPPORTED_LOCALES.map((loc) => {
+                  const active = loc === locale;
+                  return (
+                    <DropdownMenu.Item
+                      key={loc}
+                      className={`ls-dropdown-item ls-locale-item ${active ? "active" : ""}`}
+                      onSelect={() => onLocaleChange(loc)}
+                    >
+                      <span className="ls-locale-item-left">
+                        <span className="ls-locale-tag">{LOCALE_META[loc].code}</span>
+                        <span>{LOCALE_META[loc].nativeName}</span>
+                      </span>
+                      {active && <Check size={14} className="ls-menu-check" />}
+                    </DropdownMenu.Item>
+                  );
+                })}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
 
-        <div className="ls-header-actions">
-          <button
-            type="button"
-            className="ls-hdr-btn"
-            title="Undo"
-            onClick={() => void controllerRef.current?.history.undo().then(refreshScene)}
-          >
-            <Undo2 size={15} />
-          </button>
-          <button
-            type="button"
-            className="ls-hdr-btn"
-            title="Redo"
-            onClick={() => void controllerRef.current?.history.redo().then(refreshScene)}
-          >
-            <Redo2 size={15} />
-          </button>
-          <button
-            type="button"
-            className="ls-hdr-btn"
-            title="Export .ggb"
-            onClick={() => void handleDownloadGgb()}
-          >
-            <Download size={15} />
-            <span>.ggb</span>
-          </button>
+          <Tooltip.Root>
+            <Tooltip.Trigger asChild>
+              <button
+                type="button"
+                className="ls-header-btn ls-header-icon-btn"
+                aria-label={LL.settings.exportGgb()}
+                disabled={!isReady}
+                onClick={() => void handleDownloadGgb()}
+              >
+                <Download size={15} />
+              </button>
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                {LL.settings.exportGgb()}
+                <Tooltip.Arrow className="ls-tooltip-arrow" />
+              </Tooltip.Content>
+            </Tooltip.Portal>
+          </Tooltip.Root>
         </div>
       </header>
 
+      {/* Main Split Workspace */}
       <div className="ls-workspace">
-        <aside className="ls-sidebar">
-          <nav className="ls-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "algebra"}
-              className={`ls-tab ${tab === "algebra" ? "active" : ""}`}
-              onClick={() => setTab("algebra")}
-            >
-              <FunctionSquare size={15} />
-              <span>Algebra</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "tools"}
-              className={`ls-tab ${tab === "tools" ? "active" : ""}`}
-              onClick={() => setTab("tools")}
-            >
-              <Shapes size={15} />
-              <span>Tools</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "agent"}
-              className={`ls-tab ${tab === "agent" ? "active" : ""}`}
-              onClick={() => setTab("agent")}
-            >
-              <Bot size={15} />
-              <span>Agent Bridge</span>
-            </button>
-          </nav>
+        {/* Collapsible Left Expression Sidebar */}
+        {!sidebarCollapsed && (
+          <aside className="ls-sidebar">
+            <div className="ls-sidebar-toolbar">
+              <div className="ls-sidebar-toolbar-group">
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ls-sb-btn"
+                      aria-label={LL.sidebar.addExpression()}
+                      disabled={!isReady}
+                      onClick={handleFocusNewRow}
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                      {LL.sidebar.addExpression()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </div>
 
-          {tab === "algebra" && (
-            <div className="ls-panel">
+              <div className="ls-sidebar-toolbar-group">
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ls-sb-btn"
+                      aria-label={LL.sidebar.undo()}
+                      disabled={!isReady}
+                      onClick={() =>
+                        void controllerRef.current?.history.undo().then(refreshScene)
+                      }
+                    >
+                      <Undo2 size={15} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                      {LL.sidebar.undo()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ls-sb-btn"
+                      aria-label={LL.sidebar.redo()}
+                      disabled={!isReady}
+                      onClick={() =>
+                        void controllerRef.current?.history.redo().then(refreshScene)
+                      }
+                    >
+                      <Redo2 size={15} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                      {LL.sidebar.redo()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </div>
+
+              <div className="ls-sidebar-toolbar-group">
+                {editListMode && objects.length > 0 && (
+                  <Tooltip.Root>
+                    <Tooltip.Trigger asChild>
+                      <button
+                        type="button"
+                        className="ls-sb-btn ls-sb-btn-danger"
+                        aria-label={LL.sidebar.deleteAll()}
+                        onClick={() => void handleDeleteAll()}
+                      >
+                        <Trash2 size={14} />
+                        <span>{LL.sidebar.deleteAll()}</span>
+                      </button>
+                    </Tooltip.Trigger>
+                    <Tooltip.Portal>
+                      <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                        {LL.sidebar.deleteAll()}
+                        <Tooltip.Arrow className="ls-tooltip-arrow" />
+                      </Tooltip.Content>
+                    </Tooltip.Portal>
+                  </Tooltip.Root>
+                )}
+
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className={`ls-sb-btn ${editListMode ? "active" : ""}`}
+                      aria-label={editListMode ? LL.sidebar.doneEditing() : LL.sidebar.editList()}
+                      aria-pressed={editListMode}
+                      disabled={!isReady}
+                      onClick={() => setEditListMode((v) => !v)}
+                    >
+                      {editListMode ? (
+                        <span>{LL.sidebar.doneEditing()}</span>
+                      ) : (
+                        <Settings size={15} />
+                      )}
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                      {editListMode ? LL.sidebar.doneEditing() : LL.sidebar.editList()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ls-sb-btn"
+                      aria-label={LL.sidebar.hideList()}
+                      onClick={() => setSidebarCollapsed(true)}
+                    >
+                      <ChevronsLeft size={16} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+                      {LL.sidebar.hideList()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </div>
+            </div>
+
+            <div className="ls-expr-scroll">
               <div className="ls-expr-list">
-                {(scene?.objects ?? []).map((obj, idx) => (
+                {objects.map((obj, idx) => (
                   <MathRow
                     key={obj.name}
                     index={idx}
                     object={obj}
+                    active={activeRowName === obj.name}
+                    editListMode={editListMode}
+                    onFocusRow={() => {
+                      setActiveRowName(obj.name);
+                      setNewRowFocused(false);
+                    }}
                     onEvalLatex={async (_name, latex) => {
                       const ctrl = controllerRef.current;
                       if (!ctrl) return;
-                      const r = await ctrl.objects.evalLatex(latex, { source: "ui" });
-                      if (!r.ok) setEvalError(r.errors?.[0]?.message ?? "Evaluation failed");
-                      else setEvalError(null);
+                      const res = await ctrl.objects.evalLatex(latex, { source: "ui" });
+                      if (!res.ok) {
+                        setEvalError(res.errors?.[0]?.message ?? LL.sidebar.evalError());
+                      } else {
+                        setEvalError(null);
+                      }
                       refreshScene();
                     }}
-                    onToggleVisible={async (name, visible) => {
-                      await controllerRef.current?.objects.update(name, { visible }, { source: "ui" });
-                      refreshScene();
-                    }}
-                    onChangeColor={async (name, color) => {
-                      await controllerRef.current?.objects.update(name, { color }, { source: "ui" });
+                    onUpdate={async (name, patch: LightspearObjectPatch) => {
+                      await controllerRef.current?.objects.update(name, patch, { source: "ui" });
                       refreshScene();
                     }}
                     onSliderChange={async (name, value) => {
@@ -399,194 +682,307 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
                       );
                       refreshScene();
                     }}
+                    onSliderBoundsChange={async (name, sliderBounds) => {
+                      await controllerRef.current?.sliders.update(
+                        { name, ...sliderBounds },
+                        { source: "ui" },
+                      );
+                      refreshScene();
+                    }}
                     onToggleAnimate={async (name, animating) => {
-                      await controllerRef.current?.sliders.animate(name, animating, 1, { source: "ui" });
+                      await controllerRef.current?.sliders.animate(name, animating, 1, {
+                        source: "ui",
+                      });
                       refreshScene();
                     }}
                     onDelete={async (name) => {
                       await controllerRef.current?.objects.delete(name, { source: "ui" });
+                      setActiveRowName((prev) => (prev === name ? null : prev));
                       refreshScene();
                     }}
                   />
                 ))}
 
-                <div className="ls-expr-row ls-expr-new">
-                  <div className="ls-expr-gutter">
-                    <Plus size={14} />
-                  </div>
-                  <div className="ls-expr-body">
-                    <div className="ls-expr-top">
-                      <math-field
-                        ref={newInputRef}
-                        className="ls-mathfield"
-                        placeholder="Input expression, e.g. g(x) = sin(x) or Circle((0,0), 3)"
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleAddExpression();
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="ls-add-btn"
-                        onClick={() => void handleAddExpression()}
-                      >
-                        Add
-                      </button>
-                    </div>
-                    {evalError && <div className="ls-error-inline">{evalError}</div>}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {tab === "tools" && (
-            <div className="ls-panel ls-tools-panel">
-              {TOOL_GROUPS.map((group) => (
-                <section key={group.id} className="ls-tool-group">
-                  <h4>{group.label}</h4>
-                  <div className="ls-tool-grid">
-                    {GEOMETRY_TOOLS.filter((t) => t.group === group.id).map((tool) => (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        className={`ls-tool-btn ${activeMode === tool.mode ? "active" : ""}`}
-                        title={tool.hint}
-                        onClick={() => void handleSelectTool(tool.mode)}
-                      >
-                        <ToolIcon name={tool.icon} />
-                        <span>{tool.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          )}
-
-          {tab === "agent" && (
-            <div className="ls-panel ls-agent-panel">
-              <div className="ls-agent-toolbar">
-                <button type="button" className="ls-primary-btn" onClick={() => void handleRunAgentJson()}>
-                  Run Batch
-                </button>
-                <button
-                  type="button"
-                  className="ls-secondary-btn"
-                  onClick={async () => {
-                    const res = await controllerRef.current?.scene.get();
-                    setAgentOutput(JSON.stringify(res, null, 2));
+                {/* Trailing Empty New-Expression Row (HTML overlay placeholder, never MathLive placeholder) */}
+                <div
+                  ref={newRowRef}
+                  className={`ls-math-row ls-expr-row ls-expr-new ${
+                    newRowFocused ? "ls-math-row--active ls-expr-active" : ""
+                  }`}
+                  onClick={() => {
+                    setActiveRowName(null);
+                    setNewRowFocused(true);
+                    newInputRef.current?.focus();
                   }}
                 >
-                  scene.get
-                </button>
-                <button type="button" className="ls-secondary-btn" onClick={() => void handleCaptureScreenshot()}>
-                  <Camera size={13} />
-                  <span>Shot</span>
-                </button>
-                <label className="ls-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={dryRun}
-                    onChange={(e) => setDryRun(e.target.checked)}
-                  />
-                  <span>dryRun</span>
-                </label>
-              </div>
+                  <div className="ls-math-gutter ls-expr-gutter">
+                    <span className="ls-math-index">{objects.length + 1}</span>
+                  </div>
 
-              <textarea
-                className="ls-json-editor"
-                value={agentJson}
-                onChange={(e) => setAgentJson(e.target.value)}
-                rows={9}
-                spellCheck={false}
-              />
+                  <div className="ls-expr-new-body">
+                    {!newRowFocused && newRowEmpty && (
+                      <span className="ls-expr-placeholder" aria-hidden="true">
+                        {LL.sidebar.expressionPlaceholder()}
+                      </span>
+                    )}
 
-              {screenshotUrl && (
-                <div className="ls-shot-preview">
-                  <img src={screenshotUrl} alt="Canvas screenshot" />
+                    <math-field
+                      ref={newInputRef}
+                      className="ls-mathfield"
+                      aria-label={LL.sidebar.expressionPlaceholder()}
+                      onFocus={() => {
+                        setActiveRowName(null);
+                        setNewRowFocused(true);
+                      }}
+                      onBlur={() => {
+                        setNewRowFocused(false);
+                        const val = newInputRef.current
+                          ?.getValue("latex-without-placeholders")
+                          .trim();
+                        setNewRowEmpty(!val);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleAddExpression();
+                        } else if (e.key === "Escape") {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+
+                    {evalError && (
+                      <Tooltip.Root>
+                        <Tooltip.Trigger asChild>
+                          <button
+                            type="button"
+                            className="ls-expr-error-badge"
+                            aria-label={evalError}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              newInputRef.current?.focus();
+                            }}
+                          >
+                            <AlertCircle size={14} />
+                          </button>
+                        </Tooltip.Trigger>
+                        <Tooltip.Portal>
+                          <Tooltip.Content className="ls-tooltip" side="right" sideOffset={6}>
+                            {evalError}
+                            <Tooltip.Arrow className="ls-tooltip-arrow" />
+                          </Tooltip.Content>
+                        </Tooltip.Portal>
+                      </Tooltip.Root>
+                    )}
+
+                    {newRowFocused && !newRowEmpty && !evalError && (
+                      <button
+                        type="button"
+                        className="ls-expr-return-btn"
+                        aria-label={LL.sidebar.addExpression()}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleAddExpression();
+                        }}
+                      >
+                        <CornerDownLeft size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
-
-              {agentOutput && <pre className="ls-json-output">{agentOutput}</pre>}
-
-              <div className="ls-event-log">
-                <h5>Bridge Events</h5>
-                {eventLog.length === 0 ? (
-                  <p className="ls-muted">Interact with the canvas or run a command.</p>
-                ) : (
-                  <ul>
-                    {eventLog.map((line, i) => (
-                      <li key={i}>{line}</li>
-                    ))}
-                  </ul>
-                )}
               </div>
             </div>
-          )}
-        </aside>
 
+            {/* Bottom-Left Desmos Virtual Keypad Toggle */}
+            <Tooltip.Root>
+              <Tooltip.Trigger asChild>
+                <button
+                  type="button"
+                  className={`ls-keypad-toggle ${keypadOpen ? "active" : ""}`}
+                  aria-label={keypadOpen ? LL.sidebar.hideKeypad() : LL.sidebar.showKeypad()}
+                  aria-pressed={keypadOpen}
+                  onClick={handleToggleKeypad}
+                >
+                  <Keyboard size={16} />
+                  {keypadOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+                </button>
+              </Tooltip.Trigger>
+              <Tooltip.Portal>
+                <Tooltip.Content className="ls-tooltip" side="top" sideOffset={6}>
+                  {keypadOpen ? LL.sidebar.hideKeypad() : LL.sidebar.showKeypad()}
+                  <Tooltip.Arrow className="ls-tooltip-arrow" />
+                </Tooltip.Content>
+              </Tooltip.Portal>
+            </Tooltip.Root>
+          </aside>
+        )}
+
+        {/* Main Interactive Canvas Stage */}
         <main className="ls-stage">
-          <div ref={hostRef} className="ls-canvas-host" />
+          <GeometryToolbar
+            activeMode={activeMode}
+            onSelectMode={(mode) => void handleSelectTool(mode)}
+            disabled={!isReady}
+          />
 
-          {status === "loading" && (
-            <div className="ls-overlay">Loading math engine…</div>
-          )}
-          {status === "error" && (
-            <div className="ls-overlay ls-overlay-error">
-              <strong>Engine failed to boot:</strong>
-              <p>{errorMessage}</p>
+          <div className="ls-canvas-wrap">
+            <div
+              ref={hostRef}
+              className="ls-canvas-host"
+              style={{ cursor: activeTool?.cursor ?? "default" }}
+            />
+
+            {/* Floating Expand Sidebar Button when collapsed */}
+            {sidebarCollapsed && (
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <button
+                    type="button"
+                    className="ls-expand-sidebar-btn"
+                    aria-label={LL.sidebar.showList()}
+                    onClick={() => setSidebarCollapsed(false)}
+                  >
+                    <ChevronsRight size={17} />
+                  </button>
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content className="ls-tooltip" side="right" sideOffset={6}>
+                    {LL.sidebar.showList()}
+                    <Tooltip.Arrow className="ls-tooltip-arrow" />
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
+            )}
+
+            {/* Loading / Error Overlays */}
+            {status === "loading" && (
+              <div className="ls-overlay" role="status" aria-live="polite">
+                <span className="ls-spinner" aria-hidden="true" />
+                <span>{LL.app.loadingEngine()}</span>
+              </div>
+            )}
+
+            {status === "error" && (
+              <div className="ls-overlay ls-overlay-error" role="alert">
+                <strong>{LL.app.engineErrorTitle()}</strong>
+                {errorMessage && <p>{errorMessage}</p>}
+              </div>
+            )}
+
+            {/* Top-Right Desmos Floating Control Stack */}
+            <div className="ls-canvas-controls">
+              <GraphSettingsPopover
+                gridVisible={gridVisible}
+                axesVisible={axesVisible}
+                bounds={bounds}
+                onToggleGrid={(visible) => {
+                  void controllerRef.current?.view
+                    .setGrid(visible, { source: "ui" })
+                    .then(refreshScene);
+                }}
+                onToggleAxes={(x, y) => {
+                  void controllerRef.current?.view
+                    .setAxes(x, y, { source: "ui" })
+                    .then(refreshScene);
+                }}
+                onChangeBounds={(nextBounds) => {
+                  void controllerRef.current?.view
+                    .setBounds(nextBounds, { source: "ui" })
+                    .then(refreshScene);
+                }}
+                onResetView={() => void handleResetView()}
+                onExportGgb={() => void handleDownloadGgb()}
+                onExportPng={() => void handleDownloadPng()}
+              >
+                <button
+                  type="button"
+                  className="ls-float-btn"
+                  title={LL.settings.title()}
+                  aria-label={LL.settings.title()}
+                >
+                  <Wrench size={16} />
+                </button>
+              </GraphSettingsPopover>
+
+              <div className="ls-zoom-stack">
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ls-float-btn"
+                      aria-label={LL.settings.zoomIn()}
+                      disabled={!isReady}
+                      onClick={() => void handleZoom(1.25)}
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="left" sideOffset={6}>
+                      {LL.settings.zoomIn()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+
+                <Tooltip.Root>
+                  <Tooltip.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ls-float-btn"
+                      aria-label={LL.settings.zoomOut()}
+                      disabled={!isReady}
+                      onClick={() => void handleZoom(0.8)}
+                    >
+                      <Minus size={16} />
+                    </button>
+                  </Tooltip.Trigger>
+                  <Tooltip.Portal>
+                    <Tooltip.Content className="ls-tooltip" side="left" sideOffset={6}>
+                      {LL.settings.zoomOut()}
+                      <Tooltip.Arrow className="ls-tooltip-arrow" />
+                    </Tooltip.Content>
+                  </Tooltip.Portal>
+                </Tooltip.Root>
+              </div>
+
+              <Tooltip.Root>
+                <Tooltip.Trigger asChild>
+                  <button
+                    type="button"
+                    className="ls-float-btn"
+                    aria-label={LL.settings.resetView()}
+                    disabled={!isReady}
+                    onClick={() => void handleResetView()}
+                  >
+                    <Home size={16} />
+                  </button>
+                </Tooltip.Trigger>
+                <Tooltip.Portal>
+                  <Tooltip.Content className="ls-tooltip" side="left" sideOffset={6}>
+                    {LL.settings.resetView()}
+                    <Tooltip.Arrow className="ls-tooltip-arrow" />
+                  </Tooltip.Content>
+                </Tooltip.Portal>
+              </Tooltip.Root>
             </div>
-          )}
 
-          {activeTool && status === "ready" && (
-            <div className="ls-mode-pill">
-              <ToolIcon name={activeTool.icon} />
-              <strong>{activeTool.label}</strong>
-              <span>{activeTool.hint}</span>
-            </div>
-          )}
-
-          <div className="ls-floating-controls">
-            <button type="button" title="Zoom in" onClick={() => void handleZoom(1.25)}>
-              <ZoomIn size={16} />
-            </button>
-            <button type="button" title="Zoom out" onClick={() => void handleZoom(0.8)}>
-              <ZoomOut size={16} />
-            </button>
-            <button
-              type="button"
-              title="Reset viewport"
-              onClick={() => void controllerRef.current?.view.reset().then(refreshScene)}
-            >
-              <Home size={16} />
-            </button>
-            <button
-              type="button"
-              className={gridOn ? "active" : ""}
-              title="Toggle grid"
-              onClick={async () => {
-                const next = !gridOn;
-                setGridOn(next);
-                await controllerRef.current?.view.setGrid(next);
-              }}
-            >
-              <Grid size={16} />
-            </button>
-            <button
-              type="button"
-              className={axesOn ? "active" : ""}
-              title="Toggle axes"
-              onClick={async () => {
-                const next = !axesOn;
-                setAxesOn(next);
-                await controllerRef.current?.view.setAxes(next, next);
-              }}
-            >
-              <Crosshair size={16} />
-            </button>
+            {/* Bottom-Center Floating Active Tool Hint Pill (hidden in default Move mode) */}
+            {isReady && activeMode !== EuclidianMode.MOVE && activeTool && (
+              <div className="ls-tool-hint-pill" role="status" aria-live="polite">
+                <activeTool.Glyph active size={16} />
+                <span className="ls-tool-hint-label">
+                  {LL.tools[activeTool.i18nKey].label()}
+                </span>
+                <span className="ls-tool-hint-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="ls-tool-hint-text">
+                  {LL.tools[activeTool.i18nKey].hint()}
+                </span>
+              </div>
+            )}
           </div>
         </main>
       </div>

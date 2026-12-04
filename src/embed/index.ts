@@ -7,6 +7,7 @@ export { EuclidianMode } from "../engine/types";
 export type { EuclidianModeValue, EngineMountOptions, GgbApi } from "../engine/types";
 export type {
   LightspearAgentCommand,
+  LightspearAxesVisible,
   LightspearBatchOptions,
   LightspearBridgeEvent,
   LightspearCommandDescriptor,
@@ -19,6 +20,8 @@ export type {
   LightspearSceneObject,
   LightspearSceneSnapshot,
   LightspearSliderInfo,
+  LightspearSliderUpdateParams,
+  LightspearViewBounds,
 } from "../bridge/types";
 
 export interface MountLightspearResult {

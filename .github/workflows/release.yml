@@ -55,7 +55,9 @@ jobs:
         run: bun run engine:build
 
       - name: Typecheck
-        run: bun run typecheck
+        run: |
+          bun run i18n:build
+          bun run typecheck
 
       - name: Build embed package
         run: bun run build:embed

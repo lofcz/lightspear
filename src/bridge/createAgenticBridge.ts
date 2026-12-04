@@ -1,6 +1,7 @@
 import type { GgbApi } from "../engine/types";
 import type {
   LightspearAgentCommand,
+  LightspearAxesVisible,
   LightspearBatchOptions,
   LightspearBridgeEvent,
   LightspearCommandDescriptor,
@@ -12,6 +13,7 @@ import type {
   LightspearSceneObject,
   LightspearSceneSnapshot,
   LightspearSliderInfo,
+  LightspearViewBounds,
 } from "./types";
 
 const COMMAND_DOCS: LightspearCommandDescriptor[] = [
@@ -77,6 +79,13 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     payloadExample: { name: "a", min: -5, max: 5, step: 0.1, value: 1 },
   },
   {
+    type: "sliders.update",
+    domain: "sliders",
+    description: "Updates an existing slider's min, max, or step bounds without breaking dependent objects.",
+    mutates: true,
+    payloadExample: { name: "a", min: -10, max: 10, step: 0.25 },
+  },
+  {
     type: "sliders.animate",
     domain: "sliders",
     description: "Starts or stops animation on a slider or free point.",
@@ -89,6 +98,12 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     description: "Switches the active interactive mouse tool on the canvas (EuclidianMode constant).",
     mutates: false,
     payloadExample: { mode: 10 },
+  },
+  {
+    type: "view.getBounds",
+    domain: "view",
+    description: "Returns the live visible 2D coordinate window [xmin, xmax] x [ymin, ymax].",
+    mutates: false,
   },
   {
     type: "view.setBounds",
@@ -177,48 +192,408 @@ function parseHexColor(color: string): [number, number, number] | null {
   ];
 }
 
+const DEFAULT_BOUNDS: LightspearViewBounds = { xmin: -10, xmax: 10, ymin: -6, ymax: 6 };
+
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  "⁰": "0",
+  "¹": "1",
+  "²": "2",
+  "³": "3",
+  "⁴": "4",
+  "⁵": "5",
+  "⁶": "6",
+  "⁷": "7",
+  "⁸": "8",
+  "⁹": "9",
+};
+
+const COLON_NOTATION_TYPES = new Set([
+  "line",
+  "conic",
+  "circle",
+  "parabola",
+  "ellipse",
+  "hyperbola",
+  "conicpart",
+]);
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function getXmlAttr(attrs: string, key: string): string | undefined {
+  const match = attrs.match(new RegExp(`\\b${key}="([^"]*)"`));
+  return match ? match[1] : undefined;
+}
+
+function upsertXmlAttr(tag: string, attr: string, value: string): string {
+  const attrRegex = new RegExp(`\\b${attr}="[^"]*"`);
+  if (attrRegex.test(tag)) {
+    return tag.replace(attrRegex, `${attr}="${value}"`);
+  }
+  return tag.replace(/\s*\/>$/, ` ${attr}="${value}"/>`);
+}
+
 function parseSliderFromXml(xml: string): LightspearSliderInfo | undefined {
-  if (!xml.includes("<slider")) return undefined;
-  const minMatch = xml.match(/min="([^"]+)"/);
-  const maxMatch = xml.match(/max="([^"]+)"/);
-  const stepMatch = xml.match(/<animation[^>]*step="([^"]+)"/);
-  const animMatch = xml.match(/<animation[^>]*playing="true"/);
-  const min = minMatch ? Number(minMatch[1]) : -5;
-  const max = maxMatch ? Number(maxMatch[1]) : 5;
-  const step = stepMatch ? Number(stepMatch[1]) : 0.1;
+  const sliderTagMatch = xml.match(/<slider\b([^>]*)\/>/);
+  if (!sliderTagMatch) return undefined;
+  const sliderAttrs = sliderTagMatch[1];
+  const animTagMatch = xml.match(/<animation\b([^>]*)\/>/);
+  const animAttrs = animTagMatch ? animTagMatch[1] : "";
+
+  const minRaw = getXmlAttr(sliderAttrs, "min");
+  const maxRaw = getXmlAttr(sliderAttrs, "max");
+  const stepRaw = getXmlAttr(animAttrs, "step");
+  const playingRaw = getXmlAttr(animAttrs, "playing");
+
+  const min = minRaw !== undefined ? Number(minRaw) : -5;
+  const max = maxRaw !== undefined ? Number(maxRaw) : 5;
+  const step = stepRaw !== undefined ? Number(stepRaw) : 0.1;
   return {
     min: Number.isFinite(min) ? min : -5,
     max: Number.isFinite(max) ? max : 5,
     step: Number.isFinite(step) && step > 0 ? step : 0.1,
-    animating: Boolean(animMatch),
+    animating: playingRaw === "true",
   };
 }
 
-function inspectObject(api: GgbApi, name: string): LightspearSceneObject {
+function patchSliderXml(
+  rawXml: string,
+  params: { min: number; max: number; step: number },
+): string {
+  const elementMatch = rawXml.match(/<element\b[\s\S]*<\/element>/);
+  let xml = elementMatch ? elementMatch[0] : rawXml;
+
+  if (/<slider\b[^>]*\/>/.test(xml)) {
+    xml = xml.replace(/<slider\b[^>]*\/>/, (tag) => {
+      let next = upsertXmlAttr(tag, "min", String(params.min));
+      next = upsertXmlAttr(next, "max", String(params.max));
+      return next;
+    });
+  } else {
+    const sliderTag = `\t<slider min="${params.min}" max="${params.max}" absoluteScreenLocation="true" width="200" x="38" y="58" fixed="false" horizontal="true" showAlgebra="true"/>\n`;
+    xml = xml.replace(/<\/element>/, `${sliderTag}</element>`);
+  }
+
+  if (/<animation\b[^>]*\/>/.test(xml)) {
+    xml = xml.replace(/<animation\b[^>]*\/>/, (tag) =>
+      upsertXmlAttr(tag, "step", String(params.step)),
+    );
+  } else {
+    const animTag = `\t<animation step="${params.step}" type="0" playing="false"/>\n`;
+    xml = xml.replace(/<\/element>/, `${animTag}</element>`);
+  }
+
+  return xml;
+}
+
+function parseEuclidianViewFromXml(xml: string): {
+  bounds: LightspearViewBounds;
+  axesVisible: LightspearAxesVisible;
+} {
+  let bounds: LightspearViewBounds = { ...DEFAULT_BOUNDS };
+  let axesX: boolean | undefined;
+  let axesY: boolean | undefined;
+
+  const evMatch = xml.match(/<euclidianView\b[^>]*>([\s\S]*?)<\/euclidianView>/);
+  if (!evMatch) {
+    return { bounds, axesVisible: { x: true, y: true } };
+  }
+  const evBody = evMatch[1];
+
+  const sizeMatch = evBody.match(/<size\b([^>]*)\/?>/);
+  const coordMatch = evBody.match(/<coordSystem\b([^>]*)\/?>/);
+  if (sizeMatch && coordMatch) {
+    const width = Number(getXmlAttr(sizeMatch[1], "width"));
+    const height = Number(getXmlAttr(sizeMatch[1], "height"));
+    const xZero = Number(getXmlAttr(coordMatch[1], "xZero"));
+    const yZero = Number(getXmlAttr(coordMatch[1], "yZero"));
+    const scale = Number(getXmlAttr(coordMatch[1], "scale"));
+    const yscaleAttr = getXmlAttr(coordMatch[1], "yscale");
+    const yscale = yscaleAttr !== undefined ? Number(yscaleAttr) : scale;
+
+    if (
+      Number.isFinite(width) &&
+      Number.isFinite(height) &&
+      Number.isFinite(xZero) &&
+      Number.isFinite(yZero) &&
+      Number.isFinite(scale) &&
+      scale > 0 &&
+      Number.isFinite(yscale) &&
+      yscale > 0
+    ) {
+      bounds = {
+        xmin: -xZero / scale,
+        xmax: (width - xZero) / scale,
+        ymin: -(height - yZero) / yscale,
+        ymax: yZero / yscale,
+      };
+    }
+  }
+
+  const evSettingsMatch = evBody.match(/<evSettings\b([^>]*)\/?>/);
+  const fallbackAxes = evSettingsMatch
+    ? getXmlAttr(evSettingsMatch[1], "axes") !== "false"
+    : true;
+
+  const axisRegex = /<axis\b([^>]*)\/?>/g;
+  let axisMatch: RegExpExecArray | null;
+  while ((axisMatch = axisRegex.exec(evBody)) !== null) {
+    const attrs = axisMatch[1];
+    const id = getXmlAttr(attrs, "id");
+    const show = getXmlAttr(attrs, "show");
+    if (id === "0" && show !== undefined) {
+      axesX = show !== "false";
+    } else if (id === "1" && show !== undefined) {
+      axesY = show !== "false";
+    }
+  }
+
+  return {
+    bounds,
+    axesVisible: {
+      x: axesX ?? fallbackAxes,
+      y: axesY ?? fallbackAxes,
+    },
+  };
+}
+
+function readEuclidianViewState(api: GgbApi): {
+  bounds: LightspearViewBounds;
+  axesVisible: LightspearAxesVisible;
+} {
+  try {
+    return parseEuclidianViewFromXml(api.getXML() || "");
+  } catch {
+    return { bounds: { ...DEFAULT_BOUNDS }, axesVisible: { x: true, y: true } };
+  }
+}
+
+function convertCommandBrackets(expr: string): string {
+  let out = "";
+  const stack: boolean[] = [];
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === "[") {
+      const prevChar = i > 0 ? expr[i - 1] : "";
+      const isCommandCall = /[A-Za-z0-9_]/.test(prevChar);
+      stack.push(isCommandCall);
+      out += isCommandCall ? "(" : "[";
+    } else if (ch === "]") {
+      const wasCommandCall = stack.pop();
+      out += wasCommandCall ? ")" : "]";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function normalizeGeoGebraFormula(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const withCarets = trimmed.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (seq) => {
+    const digits = [...seq].map((c) => SUPERSCRIPT_MAP[c] ?? c).join("");
+    return digits.length > 1 ? `^{${digits}}` : `^${digits}`;
+  });
+  return convertCommandBrackets(withCarets);
+}
+
+function formatCompactNumber(n: number): string {
+  if (!Number.isFinite(n)) return String(n);
+  if (Math.abs(n) < 1e-12) return "0";
+  const rounded = Number(n.toFixed(4));
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
+function startsWithNamePrefix(expr: string, name: string): boolean {
+  return new RegExp(`^${escapeRegex(name)}\\s*(?:\\([^)]*\\))?\\s*[:=]`).test(expr);
+}
+
+function extractLhsLabel(expr: string): string | null {
+  const trimmed = expr.trim();
+  const match = trimmed.match(
+    /^([a-zA-Z](?:[a-zA-Z0-9_]*|_\{[a-zA-Z0-9]+\})?)\s*(?:\([^)]*\))?\s*[:=]/,
+  );
+  if (!match) return null;
+  return match[1].replace(/^([a-zA-Z]+)_\{([a-zA-Z0-9]+)\}$/, "$1_$2");
+}
+
+function shouldStoreSymbolicLatex(api: GgbApi, label: string): boolean {
+  if (!api.exists(label)) return false;
+  const type = api.getObjectType(label);
+  const independent = api.isIndependent(label);
+  if (independent && (type === "numeric" || type === "point" || type === "angle")) {
+    return false;
+  }
+  return true;
+}
+
+function renameSymbolicLatexKey(map: Map<string, string>, oldName: string, newName: string) {
+  const prev = map.get(oldName);
+  if (prev === undefined) return;
+  map.delete(oldName);
+  const prefixRe = new RegExp(`^${escapeRegex(oldName)}(?=\\s*(?:\\(|[:=]|$))`);
+  const updated = prefixRe.test(prev) ? prev.replace(prefixRe, newName) : prev;
+  map.set(newName, updated);
+}
+
+function buildExpressionInput(params: {
+  name: string;
+  type: string;
+  definition: string;
+  command: string;
+  valueString: string;
+  independent: boolean;
+  value?: number;
+  coords?: { x: number; y: number };
+}): string {
+  const { name, type, definition, command, valueString, independent, value, coords } = params;
+
+  if (independent && type === "numeric" && value !== undefined && Number.isFinite(value)) {
+    return `${name} = ${formatCompactNumber(value)}`;
+  }
+
+  if (
+    independent &&
+    type === "point" &&
+    coords &&
+    Number.isFinite(coords.x) &&
+    Number.isFinite(coords.y)
+  ) {
+    return `${name} = (${formatCompactNumber(coords.x)}, ${formatCompactNumber(coords.y)})`;
+  }
+
+  const rawFormula = command.trim() || definition.trim();
+  if (rawFormula) {
+    const formula = normalizeGeoGebraFormula(rawFormula);
+    if (startsWithNamePrefix(formula, name)) {
+      return formula;
+    }
+    if (type === "function") {
+      return `${name}(x) = ${formula}`;
+    }
+    if (COLON_NOTATION_TYPES.has(type)) {
+      return `${name}: ${formula}`;
+    }
+    return `${name} = ${formula}`;
+  }
+
+  const normalizedVal = normalizeGeoGebraFormula(valueString);
+  if (normalizedVal) {
+    return normalizedVal;
+  }
+
+  return name;
+}
+
+function buildEvaluatedValue(params: {
+  type: string;
+  definition: string;
+  command: string;
+  independent: boolean;
+  defined: boolean;
+  value?: number;
+  coords?: { x: number; y: number };
+}): string | undefined {
+  const { type, definition, command, independent, defined, value, coords } = params;
+  if (independent || !defined) return undefined;
+
+  const rawDef = (definition || command).trim();
+  if (!rawDef) return undefined;
+
+  if (type === "point" && coords && Number.isFinite(coords.x) && Number.isFinite(coords.y)) {
+    const formatted = `(${formatCompactNumber(coords.x)}, ${formatCompactNumber(coords.y)})`;
+    if (formatted.replace(/\s+/g, "") !== rawDef.replace(/\s+/g, "")) {
+      return formatted;
+    }
+    return undefined;
+  }
+
+  if (type === "numeric" && value !== undefined && Number.isFinite(value)) {
+    const formatted = formatCompactNumber(value);
+    if (formatted !== rawDef) {
+      return formatted;
+    }
+    return undefined;
+  }
+
+  if (type === "angle" && value !== undefined && Number.isFinite(value)) {
+    const deg = `${formatCompactNumber((value * 180) / Math.PI)}°`;
+    if (deg !== rawDef) {
+      return deg;
+    }
+    return undefined;
+  }
+
+  return undefined;
+}
+
+function inspectObject(
+  api: GgbApi,
+  name: string,
+  symbolicLatexMap?: Map<string, string>,
+): LightspearSceneObject {
   const type = api.getObjectType(name) || "unknown";
   const xml = api.getXML(name) || "";
   const isPoint = type === "point";
   const isNumeric = type === "numeric" || type === "angle";
-  const val = isNumeric ? api.getValue(name) : undefined;
+  const rawVal = isNumeric ? api.getValue(name) : undefined;
+  const value = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
   const coords = isPoint ? { x: api.getXcoord(name), y: api.getYcoord(name) } : undefined;
   const slider = type === "numeric" ? parseSliderFromXml(xml) : undefined;
+  const definition = api.getDefinitionString(name, false) || "";
+  const command = api.getCommandString(name, false) || "";
+  const valueString = api.getValueString(name, false) || "";
+  const independent = api.isIndependent(name);
+  const defined = api.isDefined(name);
+  const caption = api.getCaption(name, false) || "";
+  const lineStyle = api.getLineStyle(name) ?? 0;
+
+  const expressionInput = buildExpressionInput({
+    name,
+    type,
+    definition,
+    command,
+    valueString,
+    independent,
+    value,
+    coords,
+  });
+
+  const evaluatedValue = buildEvaluatedValue({
+    type,
+    definition,
+    command,
+    independent,
+    defined,
+    value,
+    coords,
+  });
+
+  const symbolicLatex = symbolicLatexMap?.get(name);
 
   return {
     name,
     type,
-    definition: api.getDefinitionString(name) || "",
-    command: api.getCommandString(name, false) || "",
-    valueString: api.getValueString(name, false) || "",
+    definition,
+    command,
+    valueString,
     latex: api.getLaTeXString(name) || "",
-    value: val !== undefined && Number.isFinite(val) ? val : undefined,
+    symbolicLatex,
+    expressionInput,
+    evaluatedValue,
+    value,
     coords,
     visible: api.getVisible(name),
     labelVisible: api.getLabelVisible(name),
+    caption,
     color: api.getColor(name) || "#1d4ed8",
     lineThickness: api.getLineThickness(name) || 2,
+    lineStyle,
     pointSize: api.getPointSize(name) || 4,
-    independent: api.isIndependent(name),
-    defined: api.isDefined(name),
+    independent,
+    defined,
     slider,
   };
 }
@@ -256,6 +631,22 @@ export function createAgenticBridge(
   let suppressNativeEvents = false;
   let queue: Promise<unknown> = Promise.resolve();
   const listeners = new Set<(event: LightspearBridgeEvent) => void>();
+  const symbolicLatexMap = new Map<string, string>();
+
+  function restoreSymbolicLatexMap(saved: Map<string, string>) {
+    symbolicLatexMap.clear();
+    for (const [k, v] of saved) {
+      symbolicLatexMap.set(k, v);
+    }
+  }
+
+  function recordSymbolicExpression(label: string, rawExpression: string) {
+    if (shouldStoreSymbolicLatex(api, label)) {
+      symbolicLatexMap.set(label, rawExpression.trim());
+    } else {
+      symbolicLatexMap.delete(label);
+    }
+  }
 
   function emit(event: LightspearBridgeEvent) {
     for (const listener of listeners) {
@@ -269,7 +660,7 @@ export function createAgenticBridge(
 
   function snapshot(): LightspearSceneSnapshot {
     const names = api.getAllObjectNames() ?? [];
-    const objects = names.map((name) => inspectObject(api, name));
+    const objects = names.map((name) => inspectObject(api, name, symbolicLatexMap));
     let mode = 0;
     try {
       mode = api.getMode();
@@ -282,10 +673,13 @@ export function createAgenticBridge(
     } catch {
       gridVisible = true;
     }
+    const { bounds, axesVisible } = readEuclidianViewState(api);
     return {
       sceneVersion,
       mode,
       gridVisible,
+      axesVisible,
+      bounds,
       objectCount: objects.length,
       objects,
     };
@@ -300,23 +694,29 @@ export function createAgenticBridge(
   };
   const onRemove = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
+    symbolicLatexMap.delete(name);
     sceneVersion++;
     emit({ type: "objectRemoved", sceneVersion, objectName: name });
     emit({ type: "sceneChanged", sceneVersion, objectName: name });
   };
   const onUpdate = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
+    if (!shouldStoreSymbolicLatex(api, name)) {
+      symbolicLatexMap.delete(name);
+    }
     sceneVersion++;
     emit({ type: "objectUpdated", sceneVersion, objectName: name });
   };
   const onRename = (oldName: string, newName: string) => {
     if (suppressNativeEvents || destroyed) return;
+    renameSymbolicLatexKey(symbolicLatexMap, oldName, newName);
     sceneVersion++;
     emit({ type: "objectRenamed", sceneVersion, oldName, objectName: newName });
     emit({ type: "sceneChanged", sceneVersion, objectName: newName });
   };
   const onClear = () => {
     if (suppressNativeEvents || destroyed) return;
+    symbolicLatexMap.clear();
     sceneVersion++;
     emit({ type: "sceneChanged", sceneVersion });
   };
@@ -376,6 +776,7 @@ export function createAgenticBridge(
     const descriptor = COMMAND_MAP.get(command.type)!;
     const payload = (command.payload ?? {}) as Record<string, unknown>;
     const beforeXml = descriptor.mutates ? api.getXML() : null;
+    const beforeSymbolicLatex = descriptor.mutates ? new Map(symbolicLatexMap) : null;
 
     let result: LightspearCommandResult;
 
@@ -397,6 +798,7 @@ export function createAgenticBridge(
         suppressNativeEvents = true;
         try {
           api.setXML(beforeXml);
+          if (beforeSymbolicLatex) restoreSymbolicLatexMap(beforeSymbolicLatex);
         } finally {
           suppressNativeEvents = false;
         }
@@ -443,6 +845,7 @@ export function createAgenticBridge(
 
       case "scene.clear":
         api.newConstruction();
+        symbolicLatexMap.clear();
         return {
           ok: true,
           commandId: cmd.id,
@@ -481,13 +884,21 @@ export function createAgenticBridge(
               "command",
             );
           }
+          if (evalRes.labels.length === 1) {
+            recordSymbolicExpression(evalRes.labels[0], item);
+          } else if (evalRes.labels.length > 1) {
+            const lhsLabel = extractLhsLabel(item);
+            if (lhsLabel && evalRes.labels.includes(lhsLabel)) {
+              recordSymbolicExpression(lhsLabel, item);
+            }
+          }
           allLabels.push(...evalRes.labels);
         }
 
         const uniqueLabels = [...new Set(allLabels)];
         const objects = uniqueLabels
           .filter((l) => api.exists(l))
-          .map((l) => inspectObject(api, l));
+          .map((l) => inspectObject(api, l, symbolicLatexMap));
 
         return {
           ok: true,
@@ -504,7 +915,15 @@ export function createAgenticBridge(
         if (!latex) {
           return makeError(cmd, "INVALID_PAYLOAD", "objects.evalLatex requires non-empty 'latex'", "latex");
         }
-        const beforeNames = new Set(api.getAllObjectNames() ?? []);
+        const beforeNamesList = api.getAllObjectNames() ?? [];
+        const beforeNames = new Set(beforeNamesList);
+        const beforeDefs = new Map<string, string>();
+        for (const n of beforeNamesList) {
+          beforeDefs.set(
+            n,
+            `${api.getDefinitionString(n, false) || ""}\0${api.getCommandString(n, false) || ""}`,
+          );
+        }
         const beforeXml = api.getXML();
         api.evalLaTeX(latex, typeof payload.mode === "number" ? payload.mode : 0);
         const afterXml = api.getXML();
@@ -513,14 +932,42 @@ export function createAgenticBridge(
         if (addedLabels.length === 0 && afterXml === beforeXml) {
           return makeError(cmd, "EVAL_LATEX_FAILED", `Engine could not evaluate LaTeX: ${latex}`, "latex");
         }
-        const objects = addedLabels.filter((l) => api.exists(l)).map((l) => inspectObject(api, l));
+
+        const lhsLabel = extractLhsLabel(latex);
+        let resultLabels = addedLabels;
+        if (addedLabels.length === 1) {
+          recordSymbolicExpression(addedLabels[0], latex);
+        } else if (addedLabels.length > 1 && lhsLabel && addedLabels.includes(lhsLabel)) {
+          recordSymbolicExpression(lhsLabel, latex);
+        } else if (addedLabels.length === 0) {
+          // Existing object was redefined in-place
+          if (lhsLabel && api.exists(lhsLabel)) {
+            recordSymbolicExpression(lhsLabel, latex);
+            resultLabels = [lhsLabel];
+          } else {
+            const changedDefs = afterNames.filter((n) => {
+              const prev = beforeDefs.get(n);
+              if (prev === undefined) return false;
+              const curr = `${api.getDefinitionString(n, false) || ""}\0${api.getCommandString(n, false) || ""}`;
+              return curr !== prev;
+            });
+            if (changedDefs.length === 1) {
+              recordSymbolicExpression(changedDefs[0], latex);
+              resultLabels = changedDefs;
+            }
+          }
+        }
+
+        const objects = resultLabels
+          .filter((l) => api.exists(l))
+          .map((l) => inspectObject(api, l, symbolicLatexMap));
         return {
           ok: true,
           commandId: cmd.id,
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: { labels: addedLabels, objects },
+          data: { labels: resultLabels, objects },
         };
       }
 
@@ -536,7 +983,9 @@ export function createAgenticBridge(
         }
         const afterNames = api.getAllObjectNames() ?? [];
         const addedLabels = afterNames.filter((n) => !beforeNames.has(n));
-        const objects = addedLabels.filter((l) => api.exists(l)).map((l) => inspectObject(api, l));
+        const objects = addedLabels
+          .filter((l) => api.exists(l))
+          .map((l) => inspectObject(api, l, symbolicLatexMap));
         return {
           ok: true,
           commandId: cmd.id,
@@ -565,9 +1014,11 @@ export function createAgenticBridge(
             ? patch.coords
             : [patch.coords.x, patch.coords.y];
           api.setCoords(name, x, y);
+          if (!shouldStoreSymbolicLatex(api, name)) symbolicLatexMap.delete(name);
         }
         if (typeof patch.value === "number") {
           api.setValue(name, patch.value);
+          if (!shouldStoreSymbolicLatex(api, name)) symbolicLatexMap.delete(name);
         }
         if (typeof patch.color === "string") {
           const rgb = parseHexColor(patch.color);
@@ -611,7 +1062,7 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: inspectObject(api, name),
+          data: inspectObject(api, name, symbolicLatexMap),
         };
       }
 
@@ -628,6 +1079,7 @@ export function createAgenticBridge(
         for (const n of names) {
           if (typeof n === "string" && api.exists(n)) {
             api.deleteObject(n);
+            symbolicLatexMap.delete(n);
             deleted.push(n);
           }
         }
@@ -654,6 +1106,7 @@ export function createAgenticBridge(
         if (!ok) {
           return makeError(cmd, "RENAME_FAILED", `Could not rename '${oldName}' to '${newName}'`);
         }
+        renameSymbolicLatexKey(symbolicLatexMap, oldName, newName);
         return {
           ok: true,
           commandId: cmd.id,
@@ -678,6 +1131,7 @@ export function createAgenticBridge(
         if (!createRes.ok) {
           return makeError(cmd, "SLIDER_CREATE_FAILED", `Failed to create slider '${name}'`);
         }
+        symbolicLatexMap.delete(name);
         api.setValue(name, value);
         // Hide GeoGebra's on-canvas slider overlay by default; React sidebar controls it cleanly
         api.setVisible(name, false);
@@ -688,7 +1142,94 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: inspectObject(api, name),
+          data: inspectObject(api, name, symbolicLatexMap),
+        };
+      }
+
+      case "sliders.update": {
+        const name = payload.name;
+        if (typeof name !== "string" || !name) {
+          return makeError(cmd, "INVALID_PAYLOAD", "sliders.update requires 'name'", "name");
+        }
+        if (!api.exists(name)) {
+          return makeError(cmd, "NOT_FOUND", `Slider '${name}' does not exist`, "name");
+        }
+        const objType = api.getObjectType(name);
+        if ((objType !== "numeric" && objType !== "angle") || !api.isIndependent(name)) {
+          return makeError(
+            cmd,
+            "INVALID_TARGET",
+            `Object '${name}' is not an independent numeric slider`,
+            "name",
+          );
+        }
+
+        const hasMin = payload.min !== undefined;
+        const hasMax = payload.max !== undefined;
+        const hasStep = payload.step !== undefined;
+        if (!hasMin && !hasMax && !hasStep) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "sliders.update requires at least one of 'min', 'max', or 'step'",
+          );
+        }
+
+        if (hasMin && (typeof payload.min !== "number" || !Number.isFinite(payload.min))) {
+          return makeError(cmd, "INVALID_PAYLOAD", "sliders.update 'min' must be a finite number", "min");
+        }
+        if (hasMax && (typeof payload.max !== "number" || !Number.isFinite(payload.max))) {
+          return makeError(cmd, "INVALID_PAYLOAD", "sliders.update 'max' must be a finite number", "max");
+        }
+        if (
+          hasStep &&
+          (typeof payload.step !== "number" || !Number.isFinite(payload.step) || payload.step <= 0)
+        ) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "sliders.update 'step' must be a positive finite number",
+            "step",
+          );
+        }
+
+        const currentXml = api.getXML(name) || "";
+        const existingSlider = parseSliderFromXml(currentXml);
+        const nextMin = hasMin ? (payload.min as number) : (existingSlider?.min ?? -5);
+        const nextMax = hasMax ? (payload.max as number) : (existingSlider?.max ?? 5);
+        const nextStep = hasStep ? (payload.step as number) : (existingSlider?.step ?? 0.1);
+
+        if (nextMin >= nextMax) {
+          return makeError(
+            cmd,
+            "INVALID_BOUNDS",
+            `Slider min (${nextMin}) must be strictly less than max (${nextMax})`,
+          );
+        }
+
+        const updatedXml = patchSliderXml(currentXml, {
+          min: nextMin,
+          max: nextMax,
+          step: nextStep,
+        });
+        api.evalXML(updatedXml);
+
+        const currentVal = api.getValue(name);
+        if (Number.isFinite(currentVal)) {
+          if (currentVal < nextMin) {
+            api.setValue(name, nextMin);
+          } else if (currentVal > nextMax) {
+            api.setValue(name, nextMax);
+          }
+        }
+
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: true,
+          sceneVersion,
+          data: inspectObject(api, name, symbolicLatexMap),
         };
       }
 
@@ -727,6 +1268,18 @@ export function createAgenticBridge(
           changed: false,
           sceneVersion,
           data: { mode },
+        };
+      }
+
+      case "view.getBounds": {
+        const { bounds } = readEuclidianViewState(api);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data: bounds,
         };
       }
 
@@ -841,6 +1394,7 @@ export function createAgenticBridge(
           return makeError(cmd, "INVALID_PAYLOAD", "io.importXml requires non-empty 'xml'", "xml");
         }
         api.setXML(payload.xml);
+        symbolicLatexMap.clear();
         return {
           ok: true,
           commandId: cmd.id,
@@ -868,6 +1422,7 @@ export function createAgenticBridge(
         await new Promise<void>((resolve) => {
           api.setBase64(payload.base64 as string, () => resolve());
         });
+        symbolicLatexMap.clear();
         return {
           ok: true,
           commandId: cmd.id,
@@ -910,6 +1465,7 @@ export function createAgenticBridge(
     return enqueue(async () => {
       const preBatchXml = api.getXML();
       const preBatchVersion = sceneVersion;
+      const preBatchSymbolicLatex = new Map(symbolicLatexMap);
       const results: LightspearCommandResult[] = [];
       let anyChanged = false;
       let failed = false;
@@ -936,6 +1492,7 @@ export function createAgenticBridge(
         suppressNativeEvents = true;
         try {
           api.setXML(preBatchXml);
+          restoreSymbolicLatexMap(preBatchSymbolicLatex);
         } finally {
           suppressNativeEvents = false;
         }
@@ -1023,6 +1580,7 @@ export function createAgenticBridge(
     },
     sliders: {
       create: (params, meta) => execute({ type: "sliders.create", payload: params, meta }),
+      update: (params, meta) => execute({ type: "sliders.update", payload: params, meta }),
       animate: (name, animating, speed, meta) =>
         execute({ type: "sliders.animate", payload: { name, animating, speed }, meta }),
     },
@@ -1030,6 +1588,7 @@ export function createAgenticBridge(
       setMode: (mode, meta) => execute({ type: "tools.setMode", payload: { mode }, meta }),
     },
     view: {
+      getBounds: () => execute({ type: "view.getBounds" }),
       setBounds: (bounds, meta) => execute({ type: "view.setBounds", payload: bounds, meta }),
       setAxes: (x, y, meta) => execute({ type: "view.setAxes", payload: { x, y }, meta }),
       setGrid: (visible, meta) => execute({ type: "view.setGrid", payload: { visible }, meta }),
@@ -1061,6 +1620,7 @@ export function createAgenticBridge(
       }
       emit({ type: "destroyed", sceneVersion });
       listeners.clear();
+      symbolicLatexMap.clear();
       onDestroy();
     },
   };

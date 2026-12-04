@@ -59,7 +59,7 @@ export interface GgbApi {
   exists(objName: string): boolean;
   isDefined(objName: string): boolean;
   isIndependent(objName: string): boolean;
-  getDefinitionString(objName: string): string;
+  getDefinitionString(objName: string, localized?: boolean): string;
   getCommandString(objName: string, localized?: boolean): string;
   getValueString(objName: string, localized?: boolean): string;
   getLaTeXString(objName: string): string;

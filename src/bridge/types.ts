@@ -10,8 +10,10 @@ export type LightspearCommandType =
   | "objects.delete"
   | "objects.rename"
   | "sliders.create"
+  | "sliders.update"
   | "sliders.animate"
   | "tools.setMode"
+  | "view.getBounds"
   | "view.setBounds"
   | "view.setAxes"
   | "view.setGrid"
@@ -69,6 +71,25 @@ export interface LightspearSliderInfo {
   animating: boolean;
 }
 
+export interface LightspearSliderUpdateParams {
+  name: string;
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
+export interface LightspearViewBounds {
+  xmin: number;
+  xmax: number;
+  ymin: number;
+  ymax: number;
+}
+
+export interface LightspearAxesVisible {
+  x: boolean;
+  y: boolean;
+}
+
 export interface LightspearSceneObject {
   name: string;
   type: string;
@@ -76,12 +97,17 @@ export interface LightspearSceneObject {
   command: string;
   valueString: string;
   latex: string;
+  symbolicLatex?: string;
+  expressionInput: string;
+  evaluatedValue?: string;
   value?: number;
   coords?: { x: number; y: number };
   visible: boolean;
   labelVisible: boolean;
+  caption: string;
   color: string;
   lineThickness: number;
+  lineStyle: number;
   pointSize: number;
   independent: boolean;
   defined: boolean;
@@ -92,6 +118,8 @@ export interface LightspearSceneSnapshot {
   sceneVersion: number;
   mode: number;
   gridVisible: boolean;
+  axesVisible: LightspearAxesVisible;
+  bounds: LightspearViewBounds;
   objectCount: number;
   objects: LightspearSceneObject[];
 }
@@ -192,6 +220,10 @@ export interface LightspearController {
       params: { name: string; min?: number; max?: number; step?: number; value?: number },
       meta?: LightspearCommandMeta,
     ): Promise<LightspearCommandResult<LightspearSceneObject>>;
+    update(
+      params: LightspearSliderUpdateParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearSceneObject>>;
     animate(
       name: string,
       animating: boolean,
@@ -206,10 +238,11 @@ export interface LightspearController {
     ): Promise<LightspearCommandResult<{ mode: number }>>;
   };
   view: {
+    getBounds(): Promise<LightspearCommandResult<LightspearViewBounds>>;
     setBounds(
-      bounds: { xmin: number; xmax: number; ymin: number; ymax: number },
+      bounds: LightspearViewBounds,
       meta?: LightspearCommandMeta,
-    ): Promise<LightspearCommandResult<{ xmin: number; xmax: number; ymin: number; ymax: number }>>;
+    ): Promise<LightspearCommandResult<LightspearViewBounds>>;
     setAxes(x: boolean, y?: boolean, meta?: LightspearCommandMeta): Promise<LightspearCommandResult>;
     setGrid(visible: boolean, meta?: LightspearCommandMeta): Promise<LightspearCommandResult>;
     reset(meta?: LightspearCommandMeta): Promise<LightspearCommandResult>;

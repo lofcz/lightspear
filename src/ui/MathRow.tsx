@@ -1,17 +1,26 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, Pause, Play, Trash2 } from "lucide-react";
+import { Pause, Play, X } from "lucide-react";
 import "mathlive";
 import type { MathfieldElement } from "mathlive";
-import type { LightspearSceneObject } from "../bridge/types";
-import { COLOR_SWATCHES } from "./toolsCatalog";
+import type { LightspearObjectPatch, LightspearSceneObject } from "../bridge/types";
+import { useI18nContext } from "../i18n/i18n-react";
+import { DesmosSlider } from "./components/DesmosSlider";
+import { StylePopover } from "./components/StylePopover";
+import "./components/components.css";
 
-interface MathRowProps {
+export interface MathRowProps {
   index: number;
   object: LightspearSceneObject;
+  active: boolean;
+  editListMode: boolean;
+  onFocusRow: () => void;
   onEvalLatex: (objectName: string, latex: string) => Promise<void>;
-  onToggleVisible: (name: string, visible: boolean) => Promise<void>;
-  onChangeColor: (name: string, color: string) => Promise<void>;
+  onUpdate: (name: string, patch: LightspearObjectPatch) => Promise<void>;
   onSliderChange: (name: string, value: number) => Promise<void>;
+  onSliderBoundsChange: (
+    name: string,
+    bounds: { min?: number; max?: number; step?: number },
+  ) => Promise<void>;
   onToggleAnimate: (name: string, animating: boolean) => Promise<void>;
   onDelete: (name: string) => Promise<void>;
 }
@@ -27,35 +36,65 @@ declare module "react" {
   }
 }
 
+function PointGlyph() {
+  return (
+    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+      <circle cx="10" cy="10" r="2.8" fill="#ffffff" />
+      <circle cx="10" cy="4.2" r="1.15" fill="#ffffff" />
+      <circle cx="10" cy="15.8" r="1.15" fill="#ffffff" />
+      <circle cx="4.2" cy="10" r="1.15" fill="#ffffff" />
+      <circle cx="15.8" cy="10" r="1.15" fill="#ffffff" />
+    </svg>
+  );
+}
+
+function CurveGlyph({ lineStyle }: { lineStyle: number }) {
+  const dashArray =
+    lineStyle === 1 || lineStyle === 2
+      ? "3.2 2.2"
+      : lineStyle === 3
+        ? "1.1 2.8"
+        : undefined;
+  return (
+    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+      <path
+        d="M3 10.6C5.3 4.6 7.8 4.6 10 10C12.2 15.4 14.7 15.4 17 9.4"
+        stroke="#ffffff"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={dashArray}
+      />
+    </svg>
+  );
+}
+
 export function MathRow({
   index,
   object,
+  active,
+  editListMode,
+  onFocusRow,
   onEvalLatex,
-  onToggleVisible,
-  onChangeColor,
+  onUpdate,
   onSliderChange,
+  onSliderBoundsChange,
   onToggleAnimate,
   onDelete,
 }: MathRowProps) {
+  const { LL } = useI18nContext();
   const mfRef = useRef<MathfieldElement | null>(null);
-  const [showColors, setShowColors] = useState(false);
+  const initialFocusLatexRef = useRef<string>("");
+  const skipNextBlurCommitRef = useRef(false);
+
   const [editing, setEditing] = useState(false);
+  const [styleOpen, setStyleOpen] = useState(false);
 
-  const displayExpression = object.definition
-    ? `${object.name} = ${object.definition}`
-    : object.valueString || object.name;
-
-  const displayLatex = (() => {
-    const raw = (object.latex || "").trim();
-    if (!raw) return displayExpression;
-    if (object.type === "function") {
-      return raw.includes("=") ? raw : `${object.name}(x) = ${raw}`;
-    }
-    if (object.type === "line" || object.type === "conic" || object.type === "circle") {
-      return raw.includes(":") ? raw : `${object.name}:\\;${raw}`;
-    }
-    return raw.includes("=") ? raw : `${object.name} = ${raw}`;
-  })();
+  const displayLatex = (
+    object.symbolicLatex ||
+    object.expressionInput ||
+    object.latex ||
+    object.name
+  ).trim();
 
   useEffect(() => {
     const mf = mfRef.current;
@@ -65,139 +104,184 @@ export function MathRow({
     }
   }, [displayLatex, editing]);
 
-  const commitExpression = async () => {
+  const commitExpression = async (force: boolean) => {
     const mf = mfRef.current;
     if (!mf) return;
-    setEditing(false);
     const latex = mf.getValue("latex-without-placeholders").trim();
-    if (!latex) return;
+    if (!latex) {
+      mf.value = displayLatex;
+      return;
+    }
+    if (!force && latex === initialFocusLatexRef.current) {
+      return;
+    }
+    initialFocusLatexRef.current = latex;
     await onEvalLatex(object.name, latex);
   };
 
-  const isSlider = object.type === "numeric" && (object.slider !== undefined || object.independent);
+  const isSlider =
+    object.type === "numeric" && (object.slider !== undefined || object.independent);
+  const isPoint = object.type === "point";
   const sliderMin = object.slider?.min ?? -10;
   const sliderMax = object.slider?.max ?? 10;
   const sliderStep = object.slider?.step ?? 0.1;
   const sliderVal = object.value ?? 0;
   const animating = Boolean(object.slider?.animating);
 
+  const rawEval = object.evaluatedValue?.trim();
+  const formattedEval = rawEval
+    ? rawEval.startsWith("=")
+      ? rawEval
+      : `= ${rawEval}`
+    : null;
+
+  const badgeColor = object.color || "#2d70b3";
+  const badgeTitle = editListMode
+    ? LL.sidebar.styleOptions()
+    : object.visible
+      ? LL.sidebar.hideObject()
+      : LL.sidebar.showObject();
+
   return (
-    <div className={`ls-expr-row ${!object.visible && !isSlider ? "ls-expr-hidden" : ""}`}>
-      <div className="ls-expr-gutter">
-        <span className="ls-expr-index">{index + 1}</span>
-        {!isSlider ? (
-          <div className="ls-color-wrap">
-            <button
-              type="button"
-              className="ls-color-dot"
-              style={{
-                backgroundColor: object.visible ? object.color : "transparent",
-                borderColor: object.color,
-              }}
-              title={object.visible ? "Hide object (right-click for color)" : "Show object"}
-              onClick={() => void onToggleVisible(object.name, !object.visible)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setShowColors((v) => !v);
-              }}
-            >
-              {object.visible ? null : <EyeOff size={10} />}
-            </button>
-            {showColors && (
-              <div className="ls-color-popover" onMouseLeave={() => setShowColors(false)}>
-                {COLOR_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    className="ls-swatch"
-                    style={{ backgroundColor: hex }}
-                    onClick={() => {
-                      setShowColors(false);
-                      void onChangeColor(object.name, hex);
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
+    <div
+      className={[
+        "ls-math-row",
+        active ? "ls-math-row--active" : "",
+        !object.visible && !isSlider ? "ls-math-row--hidden" : "",
+        editListMode ? "ls-math-row--edit-mode" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      onMouseDown={() => onFocusRow()}
+    >
+      <div className="ls-math-gutter">
+        <span className="ls-math-index">{index + 1}</span>
+
+        {isSlider ? (
           <button
             type="button"
-            className="ls-play-btn"
-            title={animating ? "Pause animation" : "Animate slider"}
-            onClick={() => void onToggleAnimate(object.name, !animating)}
+            className={`ls-math-play ${animating ? "ls-math-play--playing" : ""}`}
+            title={animating ? LL.sidebar.pauseSlider() : LL.sidebar.playSlider()}
+            aria-label={animating ? LL.sidebar.pauseSlider() : LL.sidebar.playSlider()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void onToggleAnimate(object.name, !animating);
+            }}
           >
-            {animating ? <Pause size={12} /> : <Play size={12} />}
+            {animating ? (
+              <Pause size={12} strokeWidth={2.4} fill="currentColor" />
+            ) : (
+              <Play size={12} strokeWidth={2.4} fill="currentColor" style={{ marginLeft: 1 }} />
+            )}
           </button>
+        ) : (
+          <StylePopover
+            open={styleOpen}
+            onOpenChange={setStyleOpen}
+            object={object}
+            onUpdate={(patch) => void onUpdate(object.name, patch)}
+          >
+            <button
+              type="button"
+              className={`ls-math-badge ${object.visible ? "ls-math-badge--visible" : "ls-math-badge--hidden"}`}
+              style={
+                object.visible
+                  ? { backgroundColor: badgeColor, borderColor: badgeColor }
+                  : { backgroundColor: "transparent", borderColor: badgeColor }
+              }
+              title={badgeTitle}
+              aria-label={badgeTitle}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!editListMode) {
+                  e.preventDefault();
+                  void onUpdate(object.name, { visible: !object.visible });
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setStyleOpen(true);
+              }}
+            >
+              {object.visible ? (
+                isPoint ? (
+                  <PointGlyph />
+                ) : (
+                  <CurveGlyph lineStyle={object.lineStyle} />
+                )
+              ) : null}
+            </button>
+          </StylePopover>
         )}
       </div>
 
-      <div className="ls-expr-body">
-        <div className="ls-expr-top">
+      <div className="ls-math-body">
+        <div className="ls-math-main">
           <math-field
             ref={mfRef}
-            className="ls-mathfield"
-            onFocus={() => setEditing(true)}
-            onBlur={() => void commitExpression()}
+            className="ls-math-field"
+            onFocus={() => {
+              setEditing(true);
+              onFocusRow();
+              const mf = mfRef.current;
+              initialFocusLatexRef.current = mf
+                ? mf.getValue("latex-without-placeholders").trim()
+                : displayLatex;
+            }}
+            onBlur={() => {
+              setEditing(false);
+              if (skipNextBlurCommitRef.current) {
+                skipNextBlurCommitRef.current = false;
+                return;
+              }
+              void commitExpression(false);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                void commitExpression();
+                skipNextBlurCommitRef.current = true;
+                void commitExpression(true).finally(() => {
+                  skipNextBlurCommitRef.current = false;
+                });
               }
             }}
           />
-          <div className="ls-expr-actions">
-            {!isSlider && (
-              <button
-                type="button"
-                className="ls-icon-btn"
-                title="Change color"
-                onClick={() => setShowColors((v) => !v)}
-              >
-                <span className="ls-mini-swatch" style={{ backgroundColor: object.color }} />
-              </button>
-            )}
-            {!isSlider && (
-              <button
-                type="button"
-                className="ls-icon-btn"
-                title={object.visible ? "Hide" : "Show"}
-                onClick={() => void onToggleVisible(object.name, !object.visible)}
-              >
-                {object.visible ? <Eye size={13} /> : <EyeOff size={13} />}
-              </button>
-            )}
-            <button
-              type="button"
-              className="ls-icon-btn ls-icon-danger"
-              title={`Delete ${object.name}`}
-              onClick={() => void onDelete(object.name)}
-            >
-              <Trash2 size={13} />
-            </button>
-          </div>
+
+          <button
+            type="button"
+            className="ls-math-delete"
+            title={LL.sidebar.deleteObject()}
+            aria-label={`${LL.sidebar.deleteObject()} ${object.name}`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void onDelete(object.name);
+            }}
+          >
+            <X size={15} strokeWidth={2} />
+          </button>
         </div>
 
-        {isSlider && (
-          <div className="ls-slider-bar">
-            <span className="ls-slider-bound">{sliderMin}</span>
-            <input
-              type="range"
-              min={sliderMin}
-              max={sliderMax}
-              step={sliderStep}
-              value={sliderVal}
-              onChange={(e) => void onSliderChange(object.name, Number(e.target.value))}
-            />
-            <span className="ls-slider-bound">{sliderMax}</span>
-            <span className="ls-slider-val">{Number(sliderVal.toFixed(2))}</span>
+        {formattedEval && (
+          <div className="ls-math-eval-row">
+            <span className="ls-math-eval-badge">{formattedEval}</span>
           </div>
         )}
 
-        {!isSlider && object.valueString && (
-          <div className="ls-expr-meta">
-            <span className="ls-type-pill">{object.type}</span>
-            <span className="ls-val-text">{object.valueString}</span>
+        {isSlider && (
+          <div className="ls-math-slider-wrap">
+            <DesmosSlider
+              name={object.name}
+              value={sliderVal}
+              min={sliderMin}
+              max={sliderMax}
+              step={sliderStep}
+              onChange={(val) => void onSliderChange(object.name, val)}
+              onBoundsChange={(bounds) => void onSliderBoundsChange(object.name, bounds)}
+            />
           </div>
         )}
       </div>

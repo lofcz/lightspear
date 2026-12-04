@@ -1,0 +1,856 @@
+/* ============================================================================
+ * Desmos-grade UI Primitives & Expression Row Styles
+ * ========================================================================== */
+
+/* --- MathLive Field Reset & Polish --- */
+math-field {
+  border: none;
+  outline: none;
+  background: transparent;
+  --caret-color: #2f72dc;
+  --selection-background-color: rgba(47, 114, 220, 0.18);
+  --contains-highlight-background-color: transparent;
+  --highlight-text: var(--ls-text, #0f172a);
+}
+
+math-field:focus,
+math-field:focus-within {
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+
+math-field::part(menu-toggle),
+math-field::part(virtual-keyboard-toggle) {
+  display: none;
+}
+
+/* --- Expression Row (MathRow) --- */
+.ls-math-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 58px;
+  background: var(--ls-surface, #ffffff);
+  border-bottom: 1px solid var(--ls-border, #dcdfe6);
+  transition: border-color 120ms ease;
+}
+
+.ls-math-row--active {
+  z-index: 2;
+  border-bottom-color: #2f72dc;
+  box-shadow: 0 0 0 1px #2f72dc;
+}
+
+.ls-math-row--hidden .ls-math-field {
+  opacity: 0.58;
+}
+
+/* Left Gutter */
+.ls-math-gutter {
+  position: relative;
+  width: 42px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 0 10px;
+  background: #f4f5f7;
+  border-right: 1px solid var(--ls-border, #e2e5ec);
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ls-math-row--active .ls-math-gutter {
+  background: #2f72dc;
+  border-right-color: #2f72dc;
+}
+
+.ls-math-index {
+  position: absolute;
+  top: 4px;
+  left: 5px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: #8b93a1;
+  pointer-events: none;
+}
+
+.ls-math-row--active .ls-math-index {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+/* Visibility / Style Circle Badge */
+.ls-math-badge {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+}
+
+.ls-math-badge:hover {
+  transform: scale(1.06);
+}
+
+.ls-math-badge:active {
+  transform: scale(0.96);
+}
+
+.ls-math-badge:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2f72dc;
+}
+
+.ls-math-row--active .ls-math-badge--visible {
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
+}
+
+.ls-math-row--active .ls-math-badge--hidden {
+  background: rgba(255, 255, 255, 0.92) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+
+.ls-math-row--edit-mode .ls-math-badge {
+  box-shadow: 0 0 0 2px rgba(47, 114, 220, 0.28);
+}
+
+.ls-math-row--edit-mode.ls-math-row--active .ls-math-badge {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92);
+}
+
+/* Slider Play / Pause Button */
+.ls-math-play {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid #c6ccd6;
+  background: #ffffff;
+  color: #4b5563;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.ls-math-play:hover {
+  border-color: #2f72dc;
+  color: #2f72dc;
+  transform: scale(1.05);
+}
+
+.ls-math-play--playing {
+  border-color: #2f72dc;
+  background: #e8f0fe;
+  color: #2f72dc;
+}
+
+.ls-math-row--active .ls-math-play {
+  border-color: rgba(255, 255, 255, 0.88);
+  background: #ffffff;
+  color: #2f72dc;
+}
+
+.ls-math-play:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2f72dc;
+}
+
+/* Main White Body */
+.ls-math-body {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 6px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.ls-math-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ls-math-field {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 4px 2px;
+  font-size: 16px;
+  line-height: 1.35;
+  color: var(--ls-text, #111827);
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.ls-math-delete {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin-top: 1px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #b8bec7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.ls-math-delete:hover {
+  color: #4b5563;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.ls-math-row--edit-mode .ls-math-delete {
+  color: #64748b;
+}
+
+.ls-math-row--edit-mode .ls-math-delete:hover {
+  color: var(--ls-danger, #dc2626);
+  background: #fef2f2;
+}
+
+.ls-math-delete:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(47, 114, 220, 0.35);
+}
+
+/* Desmos-style right-aligned evaluated badge */
+.ls-math-eval-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 4px;
+}
+
+.ls-math-eval-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: #f4f5f7;
+  color: #3f4856;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ls-math-slider-wrap {
+  padding: 2px 4px 2px 0;
+}
+
+/* ============================================================================
+ * DesmosSlider (@radix-ui/react-slider)
+ * ========================================================================== */
+.ls-dslider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.ls-dslider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+}
+
+.ls-dslider-bound {
+  min-width: 24px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.ls-dslider-bound:hover {
+  color: #2f72dc;
+  background: rgba(47, 114, 220, 0.08);
+}
+
+.ls-dslider-bound--active {
+  color: #2f72dc;
+  background: rgba(47, 114, 220, 0.12);
+}
+
+.ls-dslider-bound:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(47, 114, 220, 0.35);
+}
+
+.ls-dslider-root {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  user-select: none;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.ls-dslider-track {
+  position: relative;
+  flex-grow: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: #e0e3e8;
+}
+
+.ls-dslider-range {
+  position: absolute;
+  height: 100%;
+  border-radius: 999px;
+  background: #c2d6f8;
+}
+
+.ls-dslider-center-tick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1.5px;
+  height: 10px;
+  border-radius: 1px;
+  background: #cbd2dc;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.ls-dslider-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(47, 114, 220, 0.22);
+  cursor: grab;
+  outline: none;
+  transition: background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.ls-dslider-thumb:hover {
+  background: rgba(47, 114, 220, 0.34);
+  transform: scale(1.1);
+}
+
+.ls-dslider-thumb:active {
+  cursor: grabbing;
+  background: rgba(47, 114, 220, 0.34);
+  transform: scale(1.16);
+}
+
+.ls-dslider-thumb:focus-visible {
+  background: rgba(47, 114, 220, 0.34);
+  box-shadow: 0 0 0 2px rgba(47, 114, 220, 0.4);
+}
+
+.ls-dslider-thumb-core {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #2f72dc;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+  pointer-events: none;
+}
+
+/* Inline Slider Bounds Editor */
+.ls-dslider-editor {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #f6f8fb;
+  border: 1px solid #e3e7ef;
+  font-size: 12px;
+  color: #4b5563;
+}
+
+.ls-dslider-editor-bounds {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ls-dslider-ineq {
+  color: #6b7280;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ls-dslider-var {
+  font-style: italic;
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 13px;
+  color: #1f2937;
+}
+
+.ls-dslider-editor-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ls-dslider-step-label {
+  color: #6b7280;
+  font-size: 11.5px;
+}
+
+.ls-dslider-input {
+  width: 44px;
+  padding: 2px 3px;
+  border: none;
+  border-bottom: 1.5px solid #cbd5e1;
+  border-radius: 0;
+  background: transparent;
+  color: #111827;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.ls-dslider-input:focus {
+  border-bottom-color: #2f72dc;
+}
+
+.ls-dslider-input--step {
+  width: 40px;
+}
+
+/* ============================================================================
+ * Shared Radix Popover & Switch Styles
+ * ========================================================================== */
+.ls-popover {
+  z-index: 60;
+  background: var(--ls-surface, #ffffff);
+  border: 1px solid var(--ls-border, #dde2ea);
+  border-radius: 10px;
+  box-shadow:
+    0 12px 32px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  color: var(--ls-text, #0f172a);
+  outline: none;
+  transform-origin: var(--radix-popover-content-transform-origin);
+  animation: ls-popover-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes ls-popover-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ls-popover-arrow {
+  fill: var(--ls-surface, #ffffff);
+  filter: drop-shadow(0 -1px 0 #dde2ea);
+}
+
+/* Radix Switch */
+.ls-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ls-switch-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ls-text, #1f2937);
+}
+
+.ls-switch-root {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: #cbd5e1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms ease;
+}
+
+.ls-switch-root[data-state="checked"] {
+  background: #2f72dc;
+}
+
+.ls-switch-root:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2f72dc;
+}
+
+.ls-switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+  transform: translateX(2px);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ls-switch-thumb[data-state="checked"] {
+  transform: translateX(16px);
+}
+
+/* ============================================================================
+ * StylePopover
+ * ========================================================================== */
+.ls-style-popover {
+  width: 244px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ls-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ls-popover-section--divider {
+  padding-top: 10px;
+  border-top: 1px solid #eef0f4;
+}
+
+.ls-popover-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ls-popover-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ls-muted, #64748b);
+}
+
+.ls-popover-value {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #2f72dc;
+}
+
+/* Color Swatches */
+.ls-swatch-grid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ls-swatch-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.ls-swatch-btn:hover {
+  transform: scale(1.12);
+}
+
+.ls-swatch-btn--selected {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85), 0 0 0 1.5px rgba(15, 23, 42, 0.2);
+}
+
+.ls-swatch-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2f72dc;
+}
+
+/* Segmented Line Style Buttons */
+.ls-linestyle-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #f3f5f8;
+}
+
+.ls-linestyle-btn {
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #4b5563;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ls-linestyle-btn:hover {
+  color: #111827;
+}
+
+.ls-linestyle-btn--active {
+  background: #ffffff;
+  color: #2f72dc;
+  border-color: #dce3ee;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.ls-linestyle-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #2f72dc;
+}
+
+/* Style Thickness / Point Size Slider */
+.ls-style-slider-root {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 20px;
+  user-select: none;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.ls-style-slider-track {
+  position: relative;
+  flex-grow: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: #e0e3e8;
+}
+
+.ls-style-slider-range {
+  position: absolute;
+  height: 100%;
+  border-radius: 999px;
+  background: #2f72dc;
+}
+
+.ls-style-slider-thumb {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #2f72dc;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  outline: none;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.ls-style-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.ls-style-slider-thumb:focus-visible {
+  box-shadow: 0 0 0 3px rgba(47, 114, 220, 0.28);
+}
+
+/* Label Caption Input */
+.ls-caption-wrap {
+  padding-top: 2px;
+}
+
+.ls-caption-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid #d7dce5;
+  border-radius: 6px;
+  background: #f9fafc;
+  color: var(--ls-text, #0f172a);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ls-caption-input:focus {
+  background: #ffffff;
+  border-color: #2f72dc;
+  box-shadow: 0 0 0 2px rgba(47, 114, 220, 0.16);
+}
+
+.ls-caption-input::placeholder {
+  color: #9aa2b1;
+}
+
+/* ============================================================================
+ * GraphSettingsPopover (Desmos Wrench Menu)
+ * ========================================================================== */
+.ls-settings-popover {
+  width: 290px;
+  overflow: hidden;
+}
+
+.ls-settings-header {
+  padding: 11px 14px 10px;
+  border-bottom: 1px solid #eceff4;
+  background: #fafbfd;
+}
+
+.ls-settings-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ls-text, #111827);
+}
+
+.ls-settings-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ls-settings-divider {
+  height: 1px;
+  background: #eef0f5;
+}
+
+.ls-settings-axis-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ls-bounds-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.ls-bounds-input {
+  width: 78px;
+  padding: 3px 4px;
+  border: none;
+  border-bottom: 1.5px solid #cbd5e1;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ls-text, #111827);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.ls-bounds-input:hover {
+  border-bottom-color: #94a3b8;
+}
+
+.ls-bounds-input:focus {
+  border-bottom-color: #2f72dc;
+}
+
+.ls-bounds-ineq {
+  color: #6b7280;
+  font-size: 13px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ls-bounds-ineq em {
+  font-style: italic;
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 14px;
+  color: #1f2937;
+}
+
+.ls-settings-footer {
+  padding: 10px 14px 12px;
+  border-top: 1px solid #eceff4;
+  background: #fafbfd;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ls-settings-export-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.ls-settings-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #dbe0e9;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ls-settings-action-btn:hover {
+  background: #f1f5f9;
+  border-color: #c4cddb;
+  color: #0f172a;
+}
+
+.ls-settings-action-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(47, 114, 220, 0.35);
+}

@@ -79,11 +79,11 @@ echo
 echo "=== ${PKG_NAME}@${PKG_VERSION} ==="
 if "$DRY_RUN"; then
   echo "+ Check npm for ${PKG_NAME}@${PKG_VERSION}; publish only if missing:"
-  echo "  npm publish --access public --registry=https://registry.npmjs.org"
+  echo "  npm publish --access public --provenance=false --registry=https://registry.npmjs.org"
 elif published="$(npm view "${PKG_NAME}@${PKG_VERSION}" version --json --registry=https://registry.npmjs.org 2>&1)"; then
   echo "Already published; skipping publication."
 elif [[ "$published" == *E404* ]]; then
-  npm publish --access public --registry=https://registry.npmjs.org
+  npm publish --access public --provenance=false --registry=https://registry.npmjs.org
 else
   echo "$published" >&2
   echo "Registry lookup failed; stopping without publishing ${PKG_NAME}." >&2

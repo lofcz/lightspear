@@ -41,6 +41,7 @@ jobs:
 
       - name: Typecheck & build demo
         run: |
+          bun run i18n:build
           bun run typecheck
           bun run build
 
