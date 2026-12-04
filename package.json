@@ -27,6 +27,10 @@
     }
   },
   "author": "Matěj \"lofcz\" Štágl",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lofcz/lightspear.git"
@@ -38,7 +42,7 @@
     "dev": "rsbuild dev",
     "build": "rsbuild build",
     "build:types": "tsc -p tsconfig.types.json",
-    "build:embed": "bun run build:types && rsbuild build --config rsbuild.config.embed.ts",
+    "build:embed": "bun run build:types && rsbuild build --config rsbuild.config.embed.ts && node scripts/copy-embed-assets.mjs",
     "preview": "rsbuild preview",
     "typecheck": "tsc --noEmit",
     "verify:e2e": "node scripts/verify-e2e.mjs"

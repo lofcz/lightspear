@@ -22,12 +22,22 @@ const BLANK_GIF = Buffer.from(
 function ensureUpstream() {
   const fresh = process.argv.includes("--fresh");
   if (!fs.existsSync(path.join(UPSTREAM_DIR, ".git"))) {
-    fs.mkdirSync(path.dirname(UPSTREAM_DIR), { recursive: true });
-    console.log(`[lightspear] Cloning geogebra/geogebra @ ${UPSTREAM_COMMIT}...`);
-    execFileSync("git", ["clone", "--depth", "1", UPSTREAM_REPO, UPSTREAM_DIR], {
+    fs.mkdirSync(UPSTREAM_DIR, { recursive: true });
+    console.log(`[lightspear] Fetching geogebra/geogebra @ ${UPSTREAM_COMMIT}...`);
+    execFileSync("git", ["init", UPSTREAM_DIR], { stdio: "inherit" });
+    execFileSync("git", ["-C", UPSTREAM_DIR, "remote", "add", "origin", UPSTREAM_REPO], {
       stdio: "inherit",
     });
-  } else if (fresh) {
+    execFileSync("git", ["-C", UPSTREAM_DIR, "fetch", "--depth", "1", "origin", UPSTREAM_COMMIT], {
+      stdio: "inherit",
+    });
+    execFileSync("git", ["-C", UPSTREAM_DIR, "checkout", "--force", "FETCH_HEAD"], {
+      stdio: "inherit",
+    });
+    return;
+  }
+
+  if (fresh) {
     console.log("[lightspear] Resetting upstream working tree...");
     execFileSync("git", ["-C", UPSTREAM_DIR, "reset", "--hard", "HEAD"], { stdio: "inherit" });
     execFileSync("git", ["-C", UPSTREAM_DIR, "clean", "-fdx"], { stdio: "inherit" });

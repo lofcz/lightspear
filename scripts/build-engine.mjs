@@ -50,6 +50,12 @@ fs.cpSync(sourceDir, PUBLIC_ENGINE, { recursive: true });
 // Remove any leftover symbolMaps / non-runtime artifacts
 fs.rmSync(path.join(PUBLIC_ENGINE, "WEB-INF"), { recursive: true, force: true });
 
+// Provide an empty clean-room stylesheet so WebSimple's relative StyleInjector
+// request (`../css/bundles/simple-bundle.css`) succeeds cleanly on static hosts.
+const bundleCssPath = path.join(ROOT, "public", "engine", "css", "bundles", "simple-bundle.css");
+fs.mkdirSync(path.dirname(bundleCssPath), { recursive: true });
+fs.writeFileSync(bundleCssPath, "/* Clean-room empty stylesheet for Lightspear WebSimple */\n", "utf8");
+
 let totalBytes = 0;
 let fileCount = 0;
 function measure(dir) {
