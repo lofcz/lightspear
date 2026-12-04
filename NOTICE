@@ -1,0 +1,34 @@
+Lightspear
+Copyright (c) 2026 Matěj "lofcz" Štágl
+
+Licensed under the European Union Public Licence (EUPL) v1.2.
+See LICENSE for the full license text.
+
+---
+
+Upstream Attribution
+
+This project builds a stripped mathematical canvas kernel derived exclusively
+from the EUPL v1.2-licensed Java source code of GeoGebra (WebSimple target):
+
+  GeoGebra - Dynamic Mathematics for Everyone
+  Copyright (c) GeoGebra GmbH, Altenbergerstr. 69, 4040 Linz, Austria
+  https://www.geogebra.org
+  Source: https://github.com/geogebra/geogebra (EUPL v1.2)
+
+Clean-Room Boundary:
+- All GeoGebra CC BY-NC-SA 4.0 assets are stripped prior to compilation by
+  scripts/prepare-upstream.mjs (all *.properties translation files,
+  properties_keys_*.js, SCSS stylesheets, icons, logos, cursors, documentation,
+  and GeoGebra Materials web-service modules).
+- GeoGebra installers, CDN scripts (deployggb.js), and GeoGebra Materials
+  platform services are NOT used.
+- All UI chrome, icons (Lucide, ISC), stylesheets, expression inputs
+  (@lofcz/mathlive, MIT), and AgenticBridge code in src/ are authored
+  independently for Lightspear.
+
+Additional Open-Source Runtime Components (if enabled in WebSimple build):
+- Giac CAS (fr.ujf-grenoble:giac-gwt) — GNU GPL v3 (EUPL v1.2 Appendix compatible)
+- QuickJS Emscripten — MIT
+- fflate — MIT
+- JLaTeXMath / ReTeX (renderer-base, editor-base) — EUPL v1.2 (in-repo)

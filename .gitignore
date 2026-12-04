@@ -1,0 +1,8 @@
+node_modules/
+dist/
+upstream/
+public/engine/
+public/mathlive-fonts/
+.DS_Store
+*.log
+*.tsbuildinfo
