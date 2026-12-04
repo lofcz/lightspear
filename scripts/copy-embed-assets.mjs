@@ -13,4 +13,4 @@ if (!fs.existsSync(path.join(SRC_ENGINE, "webSimple", "webSimple.nocache.js"))) 
 fs.rmSync(DST_ENGINE, { recursive: true, force: true });
 fs.mkdirSync(DST_ENGINE, { recursive: true });
 fs.cpSync(SRC_ENGINE, DST_ENGINE, { recursive: true });
-console.log("[lightspear] Copied clean-room engine assets -> dist/embed/engine");
+console.log("[lightspear] Copied engine assets -> dist/embed/engine");

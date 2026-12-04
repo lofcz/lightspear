@@ -11,7 +11,7 @@ declare global {
 let scriptPromise: Promise<void> | null = null;
 
 /**
- * Loads the self-hosted EUPL 1.2 WebSimple runtime (`webSimple.nocache.js`)
+ * Loads the self-hosted WebSimple runtime (`webSimple.nocache.js`)
  * once and resolves when `window.renderGGBElement` is ready.
  */
 export function loadWebSimpleRuntime(assetBaseUrl = "/engine/webSimple"): Promise<void> {
@@ -67,7 +67,7 @@ export function loadWebSimpleRuntime(assetBaseUrl = "/engine/webSimple"): Promis
 let instanceCounter = 0;
 
 /**
- * Mounts a clean-room WebSimple canvas instance into `container`.
+ * Mounts a WebSimple canvas instance into `container`.
  */
 export async function mountWebSimpleEngine(
   container: HTMLElement,

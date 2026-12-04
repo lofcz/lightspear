@@ -287,7 +287,6 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
         <div className="ls-brand">
           <span className="ls-brand-mark">LS</span>
           <span className="ls-brand-name">Lightspear</span>
-          <span className="ls-badge">EUPL 1.2 Clean-Room</span>
         </div>
 
         <div className="ls-presets">
@@ -533,7 +532,7 @@ export function LightspearWorkbench({ assetBaseUrl = "/engine/webSimple" }: { as
           <div ref={hostRef} className="ls-canvas-host" />
 
           {status === "loading" && (
-            <div className="ls-overlay">Loading clean-room EUPL math engine…</div>
+            <div className="ls-overlay">Loading math engine…</div>
           )}
           {status === "error" && (
             <div className="ls-overlay ls-overlay-error">

@@ -1,5 +1,5 @@
 /**
- * GeoGebra EuclidianView tool mode constants (from EUPL 1.2 EuclidianConstants.java).
+ * EuclidianView tool mode constants (EuclidianConstants.java).
  */
 export const EuclidianMode = {
   MOVE: 0,
@@ -39,7 +39,7 @@ export const EuclidianMode = {
 export type EuclidianModeValue = (typeof EuclidianMode)[keyof typeof EuclidianMode];
 
 /**
- * Runtime JavaScript API exposed by GeoGebra's EUPL 1.2 GgbAPIW.
+ * Runtime JavaScript API exposed by GgbAPIW.
  */
 export interface GgbApi {
   // Command evaluation

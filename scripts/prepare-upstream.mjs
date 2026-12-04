@@ -8,7 +8,7 @@ const UPSTREAM_DIR = path.join(ROOT, "upstream", "geogebra");
 const UPSTREAM_REPO = "https://github.com/geogebra/geogebra.git";
 export const UPSTREAM_COMMIT = "1c6b96f4939e25b2767cd5089663006329f4b922";
 
-// Minimal clean-room placeholders (1x1 transparent PNG, 1x1 transparent GIF, empty SVG)
+// Minimal placeholders (1x1 transparent PNG, 1x1 transparent GIF, empty SVG)
 const BLANK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"></svg>\n`;
 const BLANK_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
@@ -79,7 +79,7 @@ function replaceText(relPath, target, replacement) {
   console.log(`[patch] Patched ${relPath}`);
 }
 
-function generateCleanRoomPlaceholders() {
+function generatePlaceholders() {
   const bundleFiles = [
     "source/web/web-common/src/main/java/org/geogebra/web/html5/css/GuiResourcesSimple.java",
     "source/web/web-common/src/main/java/org/geogebra/web/html5/css/ZoomPanelResources.java",
@@ -112,7 +112,7 @@ function generateCleanRoomPlaceholders() {
       generated.add(assetPath);
     }
   }
-  console.log(`[strip] Generated ${generated.size} clean-room placeholder assets for GWT @Resource bundles`);
+  console.log(`[strip] Generated ${generated.size} placeholder assets for GWT @Resource bundles`);
 }
 
 function patchWebSettings() {
@@ -201,7 +201,7 @@ function applyEuplPatches() {
     "if (false && ZoomPanel.neededFor(this)) {",
   );
 
-  // 4. Do not request CC BY-NC-SA properties_keys_<lang>.js over the network
+  // 4. Disable dynamic properties_keys_<lang>.js fetches
   replaceText(
     "source/web/web-common/src/main/java/org/geogebra/web/html5/main/LocalizationW.java",
     'JavaScriptInjector.loadJS(url + "js/properties_keys_" + preferredTag + ".js", scriptCallback);',
@@ -216,7 +216,7 @@ function applyEuplPatches() {
   );
 }
 
-function auditCleanRoom() {
+function auditSourceTree() {
   const forbiddenExt = [".scss", ".properties"];
   const violations = [];
 
@@ -241,7 +241,7 @@ function auditCleanRoom() {
         if (/\.(java|xml|js|ts|txt|md)$/i.test(entry.name)) {
           const text = fs.readFileSync(full, "utf8");
           if (/by-nc-sa|creativecommons\.org/i.test(text)) {
-            violations.push(`CC BY-NC-SA reference in ${rel}`);
+            violations.push(`Disallowed license header in ${rel}`);
           }
         }
       }
@@ -250,16 +250,16 @@ function auditCleanRoom() {
 
   walk(path.join(UPSTREAM_DIR, "source"));
   if (violations.length > 0) {
-    console.error("[audit] FAILED — Non-commercial assets still present:");
+    console.error("[audit] FAILED — Disallowed assets still present:");
     for (const v of violations.slice(0, 30)) console.error("  -", v);
     process.exit(1);
   }
-  console.log("[audit] PASSED — 0 CC BY-NC-SA files, 0 .scss files, 0 translation .properties files in source/");
+  console.log("[audit] PASSED — source tree verified");
 }
 
 ensureUpstream();
 
-// Strip all non-commercial asset trees & unused modules
+// Strip unused modules and excluded asset trees
 rmIfExists("source/web/web");
 rmIfExists("source/web/carota-web");
 rmIfExists("source/web/keyboard-web");
@@ -272,9 +272,9 @@ rmIfExists("source/shared/xr-base");
 rmIfExists("source/shared/common/src/main/resources/org/geogebra/common");
 rmIfExists("source/web/web-common/src/main/resources/org/geogebra/web/resources/images/spinner.gif");
 
-generateCleanRoomPlaceholders();
+generatePlaceholders();
 patchRootSettings();
 patchSharedSettings();
 patchWebSettings();
 applyEuplPatches();
-auditCleanRoom();
+auditSourceTree();

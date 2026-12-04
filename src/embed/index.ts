@@ -26,8 +26,7 @@ export interface MountLightspearResult {
 }
 
 /**
- * Mounts the clean-room EUPL 1.2 math engine into `host` and returns the typed
- * AgenticBridge controller.
+ * Mounts the math engine into `host` and returns the typed AgenticBridge controller.
  */
 export async function mountLightspear(
   host: HTMLElement,

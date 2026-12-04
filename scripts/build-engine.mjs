@@ -8,7 +8,7 @@ const UPSTREAM_DIR = path.join(ROOT, "upstream", "geogebra");
 const WAR_OUT = path.join(UPSTREAM_DIR, "source", "web", "web-common", "build", "gwt", "war", "webSimple");
 const PUBLIC_ENGINE = path.join(ROOT, "public", "engine", "webSimple");
 
-// 1. Prepare and audit clean-room upstream
+// 1. Prepare and verify upstream source
 execFileSync(process.execPath, [path.join(import.meta.dirname, "prepare-upstream.mjs")], {
   stdio: "inherit",
 });
@@ -25,7 +25,7 @@ function resolveJavaHome() {
 }
 
 // 2. Compile WebSimple GWT module
-console.log("[lightspear] Compiling clean-room WebSimple GWT bundle...");
+console.log("[lightspear] Compiling WebSimple GWT bundle...");
 const javaHome = resolveJavaHome();
 execFileSync("./gradlew", ["-p", "source/web", ":web-common:gwtCompile", "--no-daemon"], {
   cwd: UPSTREAM_DIR,
@@ -50,11 +50,10 @@ fs.cpSync(sourceDir, PUBLIC_ENGINE, { recursive: true });
 // Remove any leftover symbolMaps / non-runtime artifacts
 fs.rmSync(path.join(PUBLIC_ENGINE, "WEB-INF"), { recursive: true, force: true });
 
-// Provide an empty clean-room stylesheet so WebSimple's relative StyleInjector
-// request (`../css/bundles/simple-bundle.css`) succeeds cleanly on static hosts.
+// Provide an empty stylesheet for WebSimple's relative StyleInjector request.
 const bundleCssPath = path.join(ROOT, "public", "engine", "css", "bundles", "simple-bundle.css");
 fs.mkdirSync(path.dirname(bundleCssPath), { recursive: true });
-fs.writeFileSync(bundleCssPath, "/* Clean-room empty stylesheet for Lightspear WebSimple */\n", "utf8");
+fs.writeFileSync(bundleCssPath, "\n", "utf8");
 
 let totalBytes = 0;
 let fileCount = 0;
@@ -67,7 +66,7 @@ function measure(dir) {
       fileCount++;
       totalBytes += fs.statSync(full).size;
       if (entry.name.startsWith("properties_keys_") || entry.name.endsWith(".scss")) {
-        throw new Error(`Audit failed: unexpected non-commercial file in output: ${full}`);
+        throw new Error(`Audit failed: unexpected asset in output: ${full}`);
       }
     }
   }
@@ -75,5 +74,5 @@ function measure(dir) {
 measure(PUBLIC_ENGINE);
 
 console.log(
-  `[lightspear] Copied clean-room WebSimple runtime -> public/engine/webSimple (${fileCount} files, ${(totalBytes / 1024 / 1024).toFixed(2)} MB)`,
+  `[lightspear] Copied WebSimple runtime -> public/engine/webSimple (${fileCount} files, ${(totalBytes / 1024 / 1024).toFixed(2)} MB)`,
 );
