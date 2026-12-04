@@ -81,7 +81,8 @@ export interface LightspearBatchOptions {
 export interface LightspearSliderInfo {
   min: number;
   max: number;
-  step: number;
+  /** Undefined means continuous (smooth, unquantized) slider */
+  step?: number;
   animating: boolean;
 }
 
@@ -89,7 +90,8 @@ export interface LightspearSliderUpdateParams {
   name: string;
   min?: number;
   max?: number;
-  step?: number;
+  /** Positive number sets discrete step; null or 0 resets to continuous */
+  step?: number | null;
 }
 
 export interface LightspearViewBounds {
@@ -162,7 +164,7 @@ export interface LightspearSceneSnapshot {
 export interface LightspearSceneSummarySlider {
   min: number;
   max: number;
-  step: number;
+  step?: number;
   value: number;
   animating: boolean;
 }

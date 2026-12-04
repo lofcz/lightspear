@@ -124,6 +124,22 @@ function createDraftRow(): ExpressionRowItem {
   };
 }
 
+function formatFastNumber(n: number): string {
+  if (!Number.isFinite(n)) return String(n);
+  if (Math.abs(n) < 1e-12) return "0";
+  const rounded = Number(n.toFixed(4));
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
+function formatSliderDisplayValue(n: number, step?: number): string {
+  if (!Number.isFinite(n)) return "0";
+  if (Math.abs(n) < 1e-12) return "0";
+  // When continuous (no explicit step), display a clean 2-decimal readout like Desmos
+  const decimals = step !== undefined && step > 0 ? Math.min(4, Math.max(0, Math.ceil(-Math.log10(step)))) : 2;
+  const rounded = Number(n.toFixed(decimals));
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
 function isEmptyDraftRow(row: ExpressionRowItem | undefined): boolean {
   return Boolean(
     row && row.objectName === null && row.draftLatex.trim() === "" && row.error === null,
@@ -322,26 +338,103 @@ export const useLightspearStore = create<LightspearState>()(
       const names = [...pendingDirtyNames];
       pendingDirtyNames.clear();
 
-      // Inspect only dirty names + dependent objects whose values could change
-      const existingOrder = get().objectOrder;
-      const allToCheck = new Set(names);
+      const state = get();
+      const api = ctrl.api;
+      const existingOrder = state.objectOrder;
+
+      // Fast-path: for existing numeric/point/angle objects, read ONLY their live value/coords (2-3 JNI calls!)
+      // instead of 16 getters + XML metadata on every 60fps animation/drag frame.
+      const toInspectFull: string[] = [];
+      const numericUpdates = new Map<string, { value: number; expr?: string; evalVal?: string }>();
+      const pointUpdates = new Map<string, { x: number; y: number; expr?: string; evalVal?: string }>();
+
+      const candidates = new Set(names);
       for (const id of existingOrder) {
-        const obj = get().objectsByName[id];
-        if (obj && !obj.independent) {
-          allToCheck.add(id);
+        const obj = state.objectsByName[id];
+        if (
+          obj &&
+          !obj.independent &&
+          (obj.type === "point" || obj.type === "numeric" || obj.type === "angle")
+        ) {
+          candidates.add(id);
+        }
+      }
+
+      for (const n of candidates) {
+        const prev = state.objectsByName[n];
+        if (!prev) {
+          toInspectFull.push(n);
+          continue;
+        }
+        if (!api.exists(n)) continue;
+
+        if (prev.type === "numeric") {
+          const val = api.getValue(n);
+          if (Number.isFinite(val) && val !== prev.value) {
+            if (prev.independent) {
+              numericUpdates.set(n, {
+                value: val,
+                expr: `${n} = ${formatSliderDisplayValue(val, prev.slider?.step)}`,
+              });
+            } else {
+              numericUpdates.set(n, {
+                value: val,
+                evalVal: formatFastNumber(val),
+              });
+            }
+          }
+        } else if (prev.type === "point") {
+          const x = api.getXcoord(n);
+          const y = api.getYcoord(n);
+          if (
+            Number.isFinite(x) &&
+            Number.isFinite(y) &&
+            (prev.coords?.x !== x || prev.coords?.y !== y)
+          ) {
+            const coordStr = `(${formatFastNumber(x)}, ${formatFastNumber(y)})`;
+            if (prev.independent) {
+              pointUpdates.set(n, { x, y, expr: `${n} = ${coordStr}` });
+            } else {
+              pointUpdates.set(n, { x, y, evalVal: coordStr });
+            }
+          }
+        } else if (prev.type === "angle") {
+          const val = api.getValue(n);
+          if (Number.isFinite(val) && val !== prev.value) {
+            numericUpdates.set(n, {
+              value: val,
+              evalVal: `${formatFastNumber((val * 180) / Math.PI)}°`,
+            });
+          }
         }
       }
 
       const freshMap = new Map<string, LightspearSceneObject>();
-      for (const n of allToCheck) {
+      for (const n of toInspectFull) {
         const inspected = ctrl.inspectObjectFast(n);
         if (inspected) freshMap.set(n, inspected);
       }
 
-      if (freshMap.size === 0) return;
+      if (freshMap.size === 0 && numericUpdates.size === 0 && pointUpdates.size === 0) return;
 
       set((draft) => {
         let mutated = false;
+        for (const [n, upd] of numericUpdates) {
+          const obj = draft.objectsByName[n];
+          if (!obj) continue;
+          obj.value = upd.value;
+          if (upd.expr !== undefined) obj.expressionInput = upd.expr;
+          if (upd.evalVal !== undefined) obj.evaluatedValue = upd.evalVal;
+          mutated = true;
+        }
+        for (const [n, upd] of pointUpdates) {
+          const obj = draft.objectsByName[n];
+          if (!obj) continue;
+          obj.coords = { x: upd.x, y: upd.y };
+          if (upd.expr !== undefined) obj.expressionInput = upd.expr;
+          if (upd.evalVal !== undefined) obj.evaluatedValue = upd.evalVal;
+          mutated = true;
+        }
         for (const [n, nextObj] of freshMap) {
           const prev = draft.objectsByName[n];
           if (!shallowEqualObject(prev, nextObj)) {
@@ -432,7 +525,7 @@ export const useLightspearStore = create<LightspearState>()(
           const obj = draft.objectsByName[name];
           if (obj && obj.value !== value) {
             obj.value = value;
-            obj.expressionInput = `${name} = ${Number(value.toFixed(4))}`;
+            obj.expressionInput = `${name} = ${formatSliderDisplayValue(value, obj.slider?.step)}`;
           }
         });
         get().scheduleDirtySync([name]);

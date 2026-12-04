@@ -262,6 +262,239 @@ function applyEuplPatches() {
     'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n}',
     'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n    sourceLevel = "17"\n}',
   );
+
+  // 7. 60fps canvas rendering: direct coalesced rAF repaint + direct background draw (skip 14MB bgImage blit)
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/euclidian/EuclidianViewW.java",
+    "\tprivate final FrameRequestCallback repaintCallback = ts -> doRepaint2();",
+    "\tprivate boolean repaintScheduled = false;\n\tprivate final FrameRequestCallback repaintCallback = ts -> {\n\t\trepaintScheduled = false;\n\t\tdoRepaint2();\n\t};",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/euclidian/EuclidianViewW.java",
+    `\tif (isGridOrAxesShown()
+\t\t\t\t|| hasBackgroundImages()
+\t\t\t\t|| isTraceDrawn()
+\t\t\t\t|| appW.showResetIcon()
+\t\t\t\t|| kernel.needToShowAnimationButton()
+\t\t\t\t|| getBackgroundType() != BackgroundType.NONE) {
+\t\t\tg2.drawImage(bgImage, 0, 0);`,
+    `\tif (g2 == g2p
+\t\t\t\t&& !isTraceDrawn()
+\t\t\t\t&& !hasBackgroundImages()
+\t\t\t\t&& svgBackground == null
+\t\t\t\t&& !appW.showResetIcon()
+\t\t\t\t&& !kernel.needToShowAnimationButton()
+\t\t\t\t&& getBackgroundType() == BackgroundType.NONE) {
+\t\t\tdrawBackgroundWithImages(g2, isTransparent());
+\t\t} else if (isGridOrAxesShown()
+\t\t\t\t|| hasBackgroundImages()
+\t\t\t\t|| isTraceDrawn()
+\t\t\t\t|| appW.showResetIcon()
+\t\t\t\t|| kernel.needToShowAnimationButton()
+\t\t\t\t|| getBackgroundType() != BackgroundType.NONE) {
+\t\t\tg2.drawImage(bgImage, 0, 0);`,
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/euclidian/EuclidianViewW.java",
+    "\t\t\tg2p.resetLayer();\n\t\t\tupdateBackgroundIfNecessary();\n\t\t\tpaint(g2p);",
+    `\t\t\tg2p.resetLayer();
+\t\t\tif (isTraceDrawn()
+\t\t\t\t\t|| hasBackgroundImages()
+\t\t\t\t\t|| svgBackground != null
+\t\t\t\t\t|| appW.showResetIcon()
+\t\t\t\t\t|| kernel.needToShowAnimationButton()
+\t\t\t\t\t|| getBackgroundType() != BackgroundType.NONE) {
+\t\t\t\tupdateBackgroundIfNecessary();
+\t\t\t}
+\t\t\tpaint(g2p);`,
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/euclidian/EuclidianViewW.java",
+    `\t@Override
+\tpublic void repaint() {
+
+\t\t// TODO: this is a temporary hack until the timer system can handle
+\t\t// TextPreview view
+\t\t// (or ignore timer system because text preview only draws one geo)
+\t\tif (getViewID() == App.VIEW_TEXT_PREVIEW || getViewID() < 0) {
+\t\t\tdoRepaint();
+\t\t\treturn;
+\t\t}
+
+\t\tgetApplication().ensureTimerRunning();
+\t\tif (waitForRepaint == TimerSystemW.SLEEPING_FLAG) {
+\t\t\twaitForRepaint = TimerSystemW.EUCLIDIAN_LOOPS;
+\t\t}
+\t}
+
+\t/**
+\t * schedule a repaint
+\t */
+\tpublic void doRepaint() {
+\t\tDomGlobal.requestAnimationFrame(repaintCallback);
+\t}`,
+    `\t@Override
+\tpublic void repaint() {
+\t\tdoRepaint();
+\t}
+
+\t/**
+\t * schedule a coalesced vsync repaint
+\t */
+\tpublic void doRepaint() {
+\t\tif (!repaintScheduled) {
+\t\t\trepaintScheduled = true;
+\t\t\tDomGlobal.requestAnimationFrame(repaintCallback);
+\t\t}
+\t}`,
+  );
+
+  // 8. Smooth proportional 60fps wheel zoom without fighting 10ms timer + allow wheel zoom on hover
+  replaceText(
+    "source/shared/common/src/main/java/org/geogebra/common/euclidian/EuclidianController.java",
+    `\t\tdouble reverse = -1;
+
+\t\tdouble factor = ((delta * reverse) > 0)
+\t\t\t\t? EuclidianView.MOUSE_WHEEL_ZOOM_FACTOR * xFactor
+\t\t\t\t: 1d / (EuclidianView.MOUSE_WHEEL_ZOOM_FACTOR * xFactor);
+
+\t\t// make zooming a little bit smoother by having some steps
+
+\t\tview.setAnimatedCoordSystem(px, py, factor, view.getXscale() * factor, 4, false);
+\t\tapp.setUnsaved();
+\t\treturn true;
+\t}
+
+\t/**
+\t * @param shiftOrMeta
+\t *            whether shift or meta is pressed
+\t * @return whether zoom is allowed and app is focused
+\t */
+\tpublic boolean allowMouseWheel(boolean shiftOrMeta) {
+\t\treturn !app.isApplet()
+\t\t\t\t|| (mode == EuclidianConstants.MODE_ZOOM_IN)
+\t\t\t\t|| (mode == EuclidianConstants.MODE_ZOOM_OUT)
+\t\t\t\t|| (app.isShiftDragZoomEnabled() && (app.hasFocus() || shiftOrMeta));
+\t}`,
+    `\t\tdouble exp = -delta * xFactor * 0.0018;
+\t\tif (exp > 0.35) {
+\t\t\texp = 0.35;
+\t\t} else if (exp < -0.35) {
+\t\t\texp = -0.35;
+\t\t}
+\t\tdouble factor = Math.exp(exp);
+\t\tdouble newScale = view.getXscale() * factor;
+\t\tif (newScale >= 1e-4 && newScale <= 1e7) {
+\t\t\tdouble dx = view.getXZero() - px;
+\t\t\tdouble dy = view.getYZero() - py;
+\t\t\tview.setCoordSystem(px + dx * factor, py + dy * factor, newScale, newScale * view.getScaleRatio());
+\t\t}
+\t\tapp.setUnsaved();
+\t\treturn true;
+\t}
+
+\t/**
+\t * @param shiftOrMeta
+\t *            whether shift or meta is pressed
+\t * @return whether zoom is allowed on wheel hover
+\t */
+\tpublic boolean allowMouseWheel(boolean shiftOrMeta) {
+\t\treturn !app.isApplet()
+\t\t\t\t|| (mode == EuclidianConstants.MODE_ZOOM_IN)
+\t\t\t\t|| (mode == EuclidianConstants.MODE_ZOOM_OUT)
+\t\t\t\t|| app.isShiftDragZoomEnabled();
+\t}`,
+  );
+
+  // 9. Lock CoordSystemAnimationW to requestAnimationFrame instead of 10ms GTimerW
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/euclidian/CoordSystemAnimationW.java",
+    `import org.geogebra.common.util.GTimerListener;
+import org.geogebra.web.html5.sound.GTimerW;
+
+public class CoordSystemAnimationW extends CoordSystemAnimation implements GTimerListener {
+\tprotected GTimerW timer; // for animation
+
+\t/**
+\t * @param view
+\t *            zoomed / panned Euclidian view
+\t */
+\tpublic CoordSystemAnimationW(EuclidianView view) {
+\t\tsuper(view);
+\t\ttimer = new GTimerW(this, CoordSystemAnimation.DELAY);
+\t}
+
+\t@Override
+\tprotected void stopTimer() {
+\t\ttimer.stop();
+\t}
+
+\t@Override
+\tprotected boolean hasTimer() {
+\t\treturn timer != null;
+\t}
+
+\t@Override
+\tpublic synchronized void onRun() {
+\t\tstep();
+\t}
+
+\t@Override
+\tprotected void startTimer() {
+\t\ttimer.startRepeat();
+\t}
+}`,
+    `import elemental2.dom.DomGlobal;
+
+public class CoordSystemAnimationW extends CoordSystemAnimation {
+\tprivate boolean running = false;
+\tprivate int rafId = 0;
+
+\t/**
+\t * @param view
+\t *            zoomed / panned Euclidian view
+\t */
+\tpublic CoordSystemAnimationW(EuclidianView view) {
+\t\tsuper(view);
+\t}
+
+\t@Override
+\tprotected void stopTimer() {
+\t\trunning = false;
+\t\tif (rafId != 0) {
+\t\t\tDomGlobal.cancelAnimationFrame(rafId);
+\t\t\trafId = 0;
+\t\t}
+\t}
+
+\t@Override
+\tprotected boolean hasTimer() {
+\t\treturn true;
+\t}
+
+\tprivate void scheduleNextFrame() {
+\t\trafId = DomGlobal.requestAnimationFrame(ts -> {
+\t\t\trafId = 0;
+\t\t\tif (!running) {
+\t\t\t\treturn;
+\t\t\t}
+\t\t\tstep();
+\t\t\tif (running) {
+\t\t\t\tscheduleNextFrame();
+\t\t\t}
+\t\t});
+\t}
+
+\t@Override
+\tprotected void startTimer() {
+\t\tif (running) {
+\t\t\treturn;
+\t\t}
+\t\trunning = true;
+\t\tscheduleNextFrame();
+\t}
+}`,
+  );
 }
 
 function auditSourceTree() {

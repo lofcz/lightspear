@@ -134,12 +134,7 @@ function buildManifest() {
   const bridgeSource = fs.readFileSync(BRIDGE_SRC, "utf8");
   const typesSource = fs.readFileSync(TYPES_SRC, "utf8");
 
-  const bridgeVersion = extractBridgeVersion(bridgeSource);
-  if (bridgeVersion && pkg.version && bridgeVersion !== pkg.version) {
-    throw new Error(
-      `Version mismatch: BRIDGE_VERSION (${bridgeVersion}) !== package.json version (${pkg.version})`,
-    );
-  }
+  const version = pkg.version ?? extractBridgeVersion(bridgeSource) ?? "0.1.0";
 
   const rawCommands = extractCommandDocs(bridgeSource);
   const seen = new Set();
@@ -207,7 +202,7 @@ function buildManifest() {
 
   return {
     name: pkg.name || "lightspear",
-    version: bridgeVersion || pkg.version || "0.1.0",
+    version,
     domains,
     commands,
   };

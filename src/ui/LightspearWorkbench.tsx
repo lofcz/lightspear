@@ -24,6 +24,7 @@ import {
 import "mathlive";
 import { EuclidianMode } from "../engine/types";
 import { mountLightspear } from "../embed";
+import { getComputeEngine } from "../cas/cortexCas";
 import type { LightspearBridgeEvent, LightspearController } from "../bridge/types";
 import { useI18nContext } from "../i18n/i18n-react";
 import { SUPPORTED_LOCALES, type Locales } from "../i18n/locale";
@@ -185,6 +186,18 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
         store.syncSnapshot(controller.getState());
         store.attachController(controller);
         applyCursor(useLightspearStore.getState().activeMode);
+
+        // Pre-warm Cortex Compute Engine during browser idle so the first Solve()/Factor() is instant (~10ms)
+        const prewarmCas = () => {
+          if (!cancelled) {
+            void getComputeEngine().catch(() => {});
+          }
+        };
+        if (typeof window.requestIdleCallback === "function") {
+          window.requestIdleCallback(prewarmCas, { timeout: 2500 });
+        } else {
+          window.setTimeout(prewarmCas, 800);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -868,8 +881,25 @@ export function LightspearWorkbench({
       }
 
       if (e.key.length !== 1) return;
-      if (state.activeRowId !== null) return;
-      if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".ls-sidebar")) {
+      if (state.activeRowId !== null) {
+        // MathLive lazily initializes its Shadow DOM focus sink (~60ms on first click).
+        // If a user starts typing immediately after clicking a row before `focusin` settles,
+        // forward the printable character straight into the active <math-field> so zero keys are dropped.
+        const activeMf = document.querySelector<HTMLElement & { executeCommand?: (cmd: unknown) => void }>(
+          ".ls-math-row--active math-field",
+        );
+        if (activeMf && document.activeElement !== activeMf) {
+          e.preventDefault();
+          activeMf.focus();
+          activeMf.executeCommand?.(["insert", e.key]);
+        }
+        return;
+      }
+      if (
+        (e.target instanceof HTMLElement && e.target.closest(".ls-sidebar, .ls-header")) ||
+        (document.activeElement instanceof HTMLElement &&
+          document.activeElement.closest(".ls-sidebar, .ls-header"))
+      ) {
         return;
       }
       const tool = findToolByShortcut(e.key);

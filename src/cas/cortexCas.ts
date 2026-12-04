@@ -8,6 +8,13 @@ export interface ParsedCasCall {
   variable?: string;
 }
 
+export interface CasSceneContext {
+  /** Single-variable function definitions from the active scene, e.g. f -> { param: "x", body: "a*(x-h)^2+k" } */
+  functions?: Record<string, { param: string; body: string }>;
+  /** Numeric sliders / constants from the active scene, e.g. { a: 0.6, h: 1, k: -1.5 } */
+  numbers?: Record<string, number>;
+}
+
 export interface CasSimplifyResult {
   input: string;
   latex: string;
@@ -99,6 +106,84 @@ function parseExpr(ce: ComputeEngine, input: string): Expression {
   return ce.parse(trimmed, { strict: false });
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function expandSceneFunctionsInLatex(
+  latex: string,
+  functions?: Record<string, { param: string; body: string }>,
+): string {
+  if (!functions || Object.keys(functions).length === 0) return latex;
+  let current = latex;
+  // Multi-pass expansion to handle composed scene functions (up to depth 3)
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = false;
+    for (const [fnName, def] of Object.entries(functions)) {
+      if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(fnName)) continue;
+      // Match fnName(arg) or fnName\left(arg\right) at word boundary (not preceded by \ or identifier char)
+      const callRe = new RegExp(
+        `(?<![\\\\a-zA-Z0-9_])${escapeRegExp(fnName)}\\s*(?:\\\\left\\(|\\()([^()]*?)(?:\\\\right\\)|\\))`,
+        "g",
+      );
+      const next = current.replace(callRe, (_m, argRaw: string) => {
+        const arg = argRaw.trim();
+        if (!arg) return _m;
+        changed = true;
+        const paramRe = new RegExp(`(?<![\\\\a-zA-Z0-9_])${escapeRegExp(def.param)}(?![a-zA-Z0-9_])`, "g");
+        const substitutedBody =
+          arg === def.param ? def.body : def.body.replace(paramRe, `(${arg})`);
+        return `(${substitutedBody})`;
+      });
+      current = next;
+    }
+    if (!changed) break;
+  }
+  return current;
+}
+
+function substituteSceneNumbers(
+  expr: Expression,
+  numbers?: Record<string, number>,
+  excludeVar?: string,
+): Expression {
+  if (!numbers || Object.keys(numbers).length === 0) return expr;
+  const unknowns = expr.unknowns;
+  if (unknowns.length === 0) return expr;
+
+  const subs: Record<string, number> = {};
+  let hasSub = false;
+  for (const u of unknowns) {
+    if (u === excludeVar) continue;
+    const val = numbers[u];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      subs[u] = val;
+      hasSub = true;
+    }
+  }
+  if (!hasSub) return expr;
+  return expr.subs(subs);
+}
+
+function detectSolveVariable(
+  expr: Expression,
+  explicitVar?: string,
+  numbers?: Record<string, number>,
+): string {
+  if (typeof explicitVar === "string" && explicitVar.trim()) {
+    return explicitVar.trim();
+  }
+  const unknowns = expr.unknowns;
+  if (unknowns.includes("x")) return "x";
+  // Prefer an unknown that is NOT a known scene slider/constant
+  if (numbers) {
+    const free = unknowns.find((u) => !(u in numbers));
+    if (free) return free;
+  }
+  if (unknowns.length > 0) return unknowns[0];
+  return "x";
+}
+
 function extractRealNumber(expr: Expression): number | undefined {
   if (expr.unknowns.length > 0) return undefined;
   const numericExpr = expr.N();
@@ -137,9 +222,13 @@ function isExpression(val: unknown): val is Expression {
 /**
  * Symbolically simplifies a LaTeX or ASCII math expression.
  */
-export async function casSimplify(latex: string): Promise<CasSimplifyResult> {
+export async function casSimplify(
+  latex: string,
+  ctx?: CasSceneContext,
+): Promise<CasSimplifyResult> {
   const ce = await getComputeEngine();
-  const parsed = parseExpr(ce, latex);
+  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
+  const parsed = parseExpr(ce, expandedInput);
   const simplified = parsed.simplify();
   const numeric = extractRealNumber(simplified);
   const result: CasSimplifyResult = {
@@ -156,9 +245,13 @@ export async function casSimplify(latex: string): Promise<CasSimplifyResult> {
 /**
  * Expands algebraic products and powers in a LaTeX or ASCII math expression.
  */
-export async function casExpand(latex: string): Promise<CasExpandResult> {
+export async function casExpand(
+  latex: string,
+  ctx?: CasSceneContext,
+): Promise<CasExpandResult> {
   const ce = await getComputeEngine();
-  const parsed = parseExpr(ce, latex);
+  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
+  const parsed = parseExpr(ce, expandedInput);
   const expanded = ce.box(["ExpandAll", parsed]).evaluate();
   return {
     input: latex,
@@ -170,9 +263,13 @@ export async function casExpand(latex: string): Promise<CasExpandResult> {
 /**
  * Factors a polynomial or algebraic expression.
  */
-export async function casFactor(latex: string): Promise<CasFactorResult> {
+export async function casFactor(
+  latex: string,
+  ctx?: CasSceneContext,
+): Promise<CasFactorResult> {
   const ce = await getComputeEngine();
-  const parsed = parseExpr(ce, latex);
+  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
+  const parsed = parseExpr(ce, expandedInput);
   const factored = ce.box(["Factor", parsed]).evaluate();
   return {
     input: latex,
@@ -184,10 +281,16 @@ export async function casFactor(latex: string): Promise<CasFactorResult> {
 /**
  * Solves an equation (or expression `f = 0`) for the given or auto-detected unknown variable.
  */
-export async function casSolve(latex: string, variable?: string): Promise<CasSolveResult> {
+export async function casSolve(
+  latex: string,
+  variable?: string,
+  ctx?: CasSceneContext,
+): Promise<CasSolveResult> {
   const ce = await getComputeEngine();
-  const parsed = parseExpr(ce, latex);
-  const targetVar = detectVariable(parsed, variable);
+  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
+  const parsedRaw = parseExpr(ce, expandedInput);
+  const targetVar = detectSolveVariable(parsedRaw, variable, ctx?.numbers);
+  const parsed = substituteSceneNumbers(parsedRaw, ctx?.numbers, targetVar);
   const raw = parsed.solve(targetVar);
 
   const rawExprs: Expression[] = [];
@@ -302,7 +405,7 @@ export async function casEvaluate(latex: string): Promise<CasEvaluateResult> {
 }
 
 const CAS_OP_PREFIX_RE =
-  /^(?:\\(?:operatorname|mathrm|text|mathit|mathsf|mathbf)\s*\{\s*(solve|factor|expand|simplify)\s*\}|(solve|factor|expand|simplify))(?:\s|\\[,;:! ]|~)*/i;
+  /^(?:\\(?:operatorname|mathrm|text|mathit|mathsf|mathbf)\s*\{\s*(n?solve|factor|expand|simplify)\s*\}|(n?solve|factor|expand|simplify))(?:\s|\\[,;:! ]|~)*/i;
 
 function splitTopLevelCommas(content: string): string[] {
   const parts: string[] = [];
@@ -455,7 +558,8 @@ export function parseCasCall(input: string): ParsedCasCall | null {
   const prefixMatch = CAS_OP_PREFIX_RE.exec(trimmed);
   if (!prefixMatch) return null;
 
-  const op = (prefixMatch[1] ?? prefixMatch[2]).toLowerCase() as CasCallOp;
+  const rawOp = (prefixMatch[1] ?? prefixMatch[2]).toLowerCase();
+  const op = (rawOp === "nsolve" ? "solve" : rawOp) as CasCallOp;
   const remainder = trimmed.slice(prefixMatch[0].length).trim();
   const inner = unwrapOuterDelimiters(remainder);
   if (inner === null) return null;

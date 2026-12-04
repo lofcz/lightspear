@@ -8,10 +8,11 @@ export interface DesmosSliderProps {
   value: number;
   min: number;
   max: number;
-  step: number;
+  /** Undefined means continuous (smooth, unquantized) slider */
+  step?: number;
   onChange: (value: number) => void;
   onCommit?: () => void;
-  onBoundsChange: (bounds: { min?: number; max?: number; step?: number }) => void;
+  onBoundsChange: (bounds: { min?: number; max?: number; step?: number | null }) => void;
 }
 
 function formatNumber(n: number): string {
@@ -42,9 +43,8 @@ export const DesmosSlider = React.memo(function DesmosSlider({
   const safeMin = Number.isFinite(min) ? min : -10;
   const safeMax = Number.isFinite(max) && max > safeMin ? max : safeMin + 10;
   const span = safeMax - safeMin;
-  const fallbackStep = span >= 1 ? 0.1 : Number((span / 100).toPrecision(2)) || 0.01;
-  const safeStep = Number.isFinite(step) && step > 0 ? step : fallbackStep;
-  const effectiveStep = Math.min(safeStep, span);
+  const hasExplicitStep = typeof step === "number" && Number.isFinite(step) && step > 0;
+  const effectiveStep = hasExplicitStep ? Math.min(step, span) : span / 1000;
   const clampedValue = Math.min(
     safeMax,
     Math.max(safeMin, Number.isFinite(value) ? value : safeMin),
@@ -53,7 +53,7 @@ export const DesmosSlider = React.memo(function DesmosSlider({
   const [editingBounds, setEditingBounds] = useState(false);
   const [minDraft, setMinDraft] = useState(() => formatNumber(safeMin));
   const [maxDraft, setMaxDraft] = useState(() => formatNumber(safeMax));
-  const [stepDraft, setStepDraft] = useState(() => formatNumber(safeStep));
+  const [stepDraft, setStepDraft] = useState(() => (hasExplicitStep ? formatNumber(step) : ""));
   const [focusTarget, setFocusTarget] = useState<"min" | "max" | null>(null);
 
   const minInputRef = useRef<HTMLInputElement | null>(null);
@@ -64,9 +64,9 @@ export const DesmosSlider = React.memo(function DesmosSlider({
     if (!editingBounds) {
       setMinDraft(formatNumber(safeMin));
       setMaxDraft(formatNumber(safeMax));
-      setStepDraft(formatNumber(safeStep));
+      setStepDraft(hasExplicitStep ? formatNumber(step) : "");
     }
-  }, [safeMin, safeMax, safeStep, editingBounds]);
+  }, [safeMin, safeMax, hasExplicitStep, step, editingBounds]);
 
   useEffect(() => {
     if (!editingBounds || !focusTarget) return;
@@ -81,28 +81,37 @@ export const DesmosSlider = React.memo(function DesmosSlider({
   const commitBounds = useCallback(() => {
     const parsedMin = parseFiniteNumber(minDraft);
     const parsedMax = parseFiniteNumber(maxDraft);
-    const parsedStep = parseFiniteNumber(stepDraft);
+    const stepTrimmed = stepDraft.trim();
+    const parsedStep = stepTrimmed === "" ? null : parseFiniteNumber(stepTrimmed);
 
     const nextMin = parsedMin ?? safeMin;
     const nextMax = parsedMax ?? safeMax;
-    const nextStep = parsedStep !== null && parsedStep > 0 ? parsedStep : safeStep;
+    const nextStep: number | null =
+      parsedStep === null
+        ? null
+        : parsedStep > 0
+          ? parsedStep
+          : hasExplicitStep
+            ? step!
+            : null;
 
     if (nextMin >= nextMax) {
       setMinDraft(formatNumber(safeMin));
       setMaxDraft(formatNumber(safeMax));
-      setStepDraft(formatNumber(safeStep));
+      setStepDraft(hasExplicitStep ? formatNumber(step!) : "");
       return;
     }
 
-    const patch: { min?: number; max?: number; step?: number } = {};
+    const patch: { min?: number; max?: number; step?: number | null } = {};
     if (nextMin !== min) patch.min = nextMin;
     if (nextMax !== max) patch.max = nextMax;
-    if (nextStep !== step) patch.step = nextStep;
+    const prevStep = hasExplicitStep ? step! : null;
+    if (nextStep !== prevStep) patch.step = nextStep;
 
     if (Object.keys(patch).length > 0) {
       onBoundsChange(patch);
     }
-  }, [minDraft, maxDraft, stepDraft, safeMin, safeMax, safeStep, min, max, step, onBoundsChange]);
+  }, [minDraft, maxDraft, stepDraft, safeMin, safeMax, hasExplicitStep, min, max, step, onBoundsChange]);
 
   const openBoundsEditor = useCallback(
     (which: "min" | "max") => {
@@ -115,11 +124,11 @@ export const DesmosSlider = React.memo(function DesmosSlider({
       suppressBlurCommitRef.current = false;
       setMinDraft(formatNumber(safeMin));
       setMaxDraft(formatNumber(safeMax));
-      setStepDraft(formatNumber(safeStep));
+      setStepDraft(hasExplicitStep ? formatNumber(step!) : "");
       setFocusTarget(which);
       setEditingBounds(true);
     },
-    [editingBounds, commitBounds, safeMin, safeMax, safeStep],
+    [editingBounds, commitBounds, safeMin, safeMax, hasExplicitStep, step],
   );
 
   const handleBoundsKeyDown = useCallback(
@@ -136,11 +145,11 @@ export const DesmosSlider = React.memo(function DesmosSlider({
         suppressBlurCommitRef.current = true;
         setMinDraft(formatNumber(safeMin));
         setMaxDraft(formatNumber(safeMax));
-        setStepDraft(formatNumber(safeStep));
+        setStepDraft(hasExplicitStep ? formatNumber(step!) : "");
         setEditingBounds(false);
       }
     },
-    [commitBounds, safeMin, safeMax, safeStep],
+    [commitBounds, safeMin, safeMax, hasExplicitStep, step],
   );
 
   const handleBoundsContainerBlur = useCallback(
@@ -275,6 +284,7 @@ export const DesmosSlider = React.memo(function DesmosSlider({
               inputMode="decimal"
               className="ls-dslider-input ls-dslider-input--step"
               aria-label={LL.sidebar.sliderStep()}
+              placeholder="—"
               value={stepDraft}
               onChange={(e) => setStepDraft(e.target.value)}
               onKeyDown={handleBoundsKeyDown}

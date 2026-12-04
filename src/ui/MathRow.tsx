@@ -1,9 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { Pause, Play, X } from "lucide-react";
-import "mathlive";
-import type { MathfieldElement } from "mathlive";
+import { MathfieldElement } from "mathlive";
 import type { LightspearObjectPatch } from "../bridge/types";
+
+// Disable MathLive WebAudio plonk/keypress sound fetches to eliminate keystroke latency
+if (typeof window !== "undefined" && MathfieldElement) {
+  try {
+    MathfieldElement.soundsDirectory = null;
+  } catch {
+    // Ignore in environments where MathfieldElement is sealed
+  }
+}
 import { useI18nContext } from "../i18n/i18n-react";
 import {
   useExpressionRow,
@@ -31,7 +39,85 @@ declare module "react" {
   }
 }
 
-const LIVE_EVAL_DEBOUNCE_MS = 280;
+const LIVE_EVAL_DEBOUNCE_MS = 220;
+const SLIDER_FIELD_THROTTLE_MS = 120;
+
+const STRIPPED_INLINE_SHORTCUTS = [
+  "or",
+  "and",
+  "not",
+  "of",
+  "in",
+  "to",
+  "iff",
+  "sub",
+  "sup",
+  "sube",
+  "supe",
+  "lt",
+  "gt",
+  "nn",
+  "nnn",
+  "uu",
+  "uuu",
+  "vv",
+  "vvv",
+  "TT",
+  "prop",
+] as const;
+
+let cachedCleanShortcuts: Record<string, unknown> | null = null;
+
+function getCleanInlineShortcuts(el: MathfieldElement): Record<string, unknown> {
+  if (!cachedCleanShortcuts) {
+    const base = { ...(el.inlineShortcuts as Record<string, unknown>) };
+    for (const key of STRIPPED_INLINE_SHORTCUTS) {
+      delete base[key];
+    }
+    cachedCleanShortcuts = base;
+  }
+  return cachedCleanShortcuts;
+}
+
+const CAS_KEYWORD_PREFIX_RE = /^(?:n?s(?:o(?:l(?:v(?:e)?)?)?)?|f(?:a(?:c(?:t(?:o(?:r)?)?)?)?)?|e(?:x(?:p(?:a(?:n(?:d)?)?)?)?)?|s(?:i(?:m(?:p(?:l(?:i(?:f(?:y)?)?)?)?)?)?)?)$/i;
+
+/**
+ * Heuristic to avoid firing wasteful mid-typing evaluations when the user is clearly
+ * in the middle of typing an expression (e.g. `Solve(x^2 - `, `y = sin(`, `S`, `Sol`).
+ * Explicit Enter or Blur ALWAYS evaluates immediately regardless of this check.
+ */
+function isObviouslyIncomplete(trimmed: string): boolean {
+  if (!trimmed) return false;
+  // Mid-word CAS prefix like "s", "so", "sol", "solv", "solve", "fac", "exp", "sim"
+  if (CAS_KEYWORD_PREFIX_RE.test(trimmed)) return true;
+  // Trailing binary operator, comma, or incomplete LaTeX command
+  if (/[+\-*/^=,([]$|\\$/.test(trimmed)) return true;
+  // Unbalanced parentheses, brackets, or braces
+  let parens = 0;
+  let brackets = 0;
+  let braces = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (ch === "(") parens++;
+    else if (ch === ")") {
+      parens--;
+      if (parens < 0) return false;
+    } else if (ch === "[") brackets++;
+    else if (ch === "]") {
+      brackets--;
+      if (brackets < 0) return false;
+    } else if (ch === "{") braces++;
+    else if (ch === "}") {
+      braces--;
+      if (braces < 0) return false;
+    }
+  }
+  return parens !== 0 || brackets !== 0 || braces !== 0;
+}
 
 function isEmptyDraftRow(row: ExpressionRowItem | undefined): boolean {
   return Boolean(
@@ -110,10 +196,13 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
   const mfRef = useRef<MathfieldElement | null>(null);
   const editingRef = useRef(false);
   const dirtyRef = useRef(false);
+  const draftLatexRef = useRef<string>("");
   const lastEvaluatedLatexRef = useRef<string>("");
   const skipNextBlurCommitRef = useRef(false);
   const debounceTimerRef = useRef<number | null>(null);
   const displayLatexRef = useRef<string>("");
+  const lastMfSyncTsRef = useRef<number>(0);
+  const mfSyncTimerRef = useRef<number | null>(null);
   const arrowNavBeforeRef = useRef<{ key: string; position: number; lastOffset: number } | null>(
     null,
   );
@@ -131,6 +220,8 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
     row && (row.error !== null || row.objectName === null) ? row.draftLatex : displayLatex;
 
   const [isEmpty, setIsEmpty] = useState(() => desiredLatex.trim().length === 0);
+  const isEmptyRef = useRef(isEmpty);
+  isEmptyRef.current = isEmpty;
 
   const clearDebounceTimer = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -139,12 +230,28 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
     }
   }, []);
 
-  useEffect(() => clearDebounceTimer, [clearDebounceTimer]);
+  useEffect(() => {
+    return () => {
+      clearDebounceTimer();
+      if (mfSyncTimerRef.current !== null) {
+        window.clearTimeout(mfSyncTimerRef.current);
+        mfSyncTimerRef.current = null;
+      }
+    };
+  }, [clearDebounceTimer]);
 
-  // Register <math-field> with ExpressionList for instant focus routing
+  // Register <math-field> with ExpressionList for instant focus routing & configure Desmos-like typing
   const setFieldRef = useCallback(
     (el: MathfieldElement | null) => {
       mfRef.current = el;
+      if (el) {
+        // Disable smartFence so typing Space inside Solve(x^2 - 2 = 0) never jumps outside \right)
+        el.smartFence = false;
+        el.smartSuperscript = true;
+        el.mathModeSpace = "";
+        // Remove word-hijacking inline shortcuts (e.g. `or` -> \lor breaks Factor, `and` -> \land breaks Expand)
+        el.inlineShortcuts = getCleanInlineShortcuts(el) as typeof el.inlineShortcuts;
+      }
       registerField?.(rowId, el);
     },
     [registerField, rowId],
@@ -157,19 +264,49 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
     }
   }, [row?.error]);
 
-  // Sync canonical store expression to <math-field> ONLY when unfocused
+  // Sync canonical store expression to <math-field> ONLY when unfocused.
+  // During 60fps slider animation, throttle Shadow DOM writes to ~20fps so the canvas & thumb stay locked at 60fps.
+  const isSliderAnimating = Boolean(object?.slider?.animating);
   useEffect(() => {
     const mf = mfRef.current;
     if (!mf || editing || editingRef.current) return;
 
-    if (mf.value !== desiredLatex) {
-      mf.value = desiredLatex;
+    const applySync = () => {
+      const currentMf = mfRef.current;
+      if (!currentMf || editingRef.current) return;
+      if (currentMf.value !== desiredLatex) {
+        currentMf.value = desiredLatex;
+      }
+      const trimmed = desiredLatex.trim();
+      const empty = trimmed.length === 0;
+      if (isEmptyRef.current !== empty) {
+        isEmptyRef.current = empty;
+        setIsEmpty(empty);
+      }
+      lastEvaluatedLatexRef.current = trimmed;
+      draftLatexRef.current = desiredLatex;
+      dirtyRef.current = false;
+      lastMfSyncTsRef.current = performance.now();
+    };
+
+    if (mfSyncTimerRef.current !== null) {
+      window.clearTimeout(mfSyncTimerRef.current);
+      mfSyncTimerRef.current = null;
     }
-    const trimmed = desiredLatex.trim();
-    setIsEmpty(trimmed.length === 0);
-    lastEvaluatedLatexRef.current = trimmed;
-    dirtyRef.current = false;
-  }, [desiredLatex, editing]);
+
+    if (isSliderAnimating) {
+      const elapsed = performance.now() - lastMfSyncTsRef.current;
+      if (elapsed < SLIDER_FIELD_THROTTLE_MS) {
+        mfSyncTimerRef.current = window.setTimeout(() => {
+          mfSyncTimerRef.current = null;
+          applySync();
+        }, SLIDER_FIELD_THROTTLE_MS - elapsed);
+        return;
+      }
+    }
+
+    applySync();
+  }, [desiredLatex, editing, isSliderAnimating]);
 
   const evaluateCurrent = useCallback(
     async (rawLatex: string, force = false): Promise<boolean> => {
@@ -287,14 +424,28 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
     const handleInput = () => {
       const latex = mf.getValue("latex-without-placeholders");
       const trimmed = latex.trim();
-      setIsEmpty(trimmed.length === 0);
+      draftLatexRef.current = latex;
       dirtyRef.current = true;
-      useLightspearStore.getState().setRowDraft(rowId, latex);
+
+      // Only trigger React state update when emptiness actually transitions (ZERO re-renders per keystroke!)
+      const empty = trimmed.length === 0;
+      if (isEmptyRef.current !== empty) {
+        isEmptyRef.current = empty;
+        setIsEmpty(empty);
+      }
 
       clearDebounceTimer();
+      // Skip live auto-eval while mid-word or with unbalanced parens; Enter/Blur always evaluates immediately
+      if (trimmed.length > 0 && isObviouslyIncomplete(trimmed)) {
+        return;
+      }
       debounceTimerRef.current = window.setTimeout(() => {
         debounceTimerRef.current = null;
-        const latest = mfRef.current?.getValue("latex-without-placeholders") ?? latex;
+        const latest = mfRef.current?.getValue("latex-without-placeholders") ?? draftLatexRef.current;
+        const latestTrimmed = latest.trim();
+        if (latestTrimmed.length > 0 && isObviouslyIncomplete(latestTrimmed)) {
+          return;
+        }
         void evaluateCurrent(latest, false);
       }, LIVE_EVAL_DEBOUNCE_MS);
     };
@@ -376,9 +527,22 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
     rowId,
   ]);
 
-  const handleFocusRow = useCallback(() => {
-    useLightspearStore.getState().setActiveRowId(rowId);
-  }, [rowId]);
+  const handleFocusRow = useCallback(
+    (e?: React.SyntheticEvent<HTMLDivElement>) => {
+      useLightspearStore.getState().setActiveRowId(rowId);
+      // Synchronously focus <math-field> on first pointerdown so fast first keystrokes (e.g. 'S' in Solve)
+      // never land on document.body while MathLive's internal Shadow DOM focus is settling
+      const target = e?.target as HTMLElement | null;
+      if (
+        mfRef.current &&
+        document.activeElement !== mfRef.current &&
+        (!target || !target.closest("button, input, .ls-math-slider-wrap, .ls-dslider, [role='slider']"))
+      ) {
+        mfRef.current.focus();
+      }
+    },
+    [rowId],
+  );
 
   const handleBodyMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -480,7 +644,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
   }, []);
 
   const handleSliderBoundsChange = useCallback(
-    (bounds: { min?: number; max?: number; step?: number }) => {
+    (bounds: { min?: number; max?: number; step?: number | null }) => {
       if (!objectName) return;
       void useLightspearStore.getState().updateSliderBounds({ name: objectName, ...bounds });
     },
@@ -514,7 +678,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
   const isPoint = object?.type === "point";
   const sliderMin = object?.slider?.min ?? -10;
   const sliderMax = object?.slider?.max ?? 10;
-  const sliderStep = object?.slider?.step ?? 0.1;
+  const sliderStep = object?.slider?.step;
   const sliderVal = object?.value ?? 0;
   const animating = Boolean(object?.slider?.animating);
 
@@ -551,6 +715,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
       ]
         .filter(Boolean)
         .join(" ")}
+      onPointerDownCapture={handleFocusRow}
       onMouseDown={handleFocusRow}
     >
       <div className="ls-math-gutter">

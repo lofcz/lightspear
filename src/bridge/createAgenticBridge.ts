@@ -10,6 +10,7 @@ import {
   getComputeEngine,
   normalizeCasLatexForGeoGebra,
   parseCasCall,
+  type CasSceneContext,
   type CasSolveResult,
   type ParsedCasCall,
 } from "../cas/cortexCas";
@@ -38,7 +39,7 @@ import type {
 
 export { getComputeEngine };
 
-const BRIDGE_VERSION = "0.1.0";
+const BRIDGE_VERSION = "0.1.1";
 
 const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
@@ -409,7 +410,13 @@ function upsertXmlAttr(tag: string, attr: string, value: string): string {
   return tag.replace(/\s*\/>$/, ` ${attr}="${value}"/>`);
 }
 
-function parseSliderFromXml(xml: string): LightspearSliderInfo | undefined {
+const CONTINUOUS_GGB_STEP = 0.0001;
+
+function parseSliderFromXml(
+  xml: string,
+  explicitStep?: number,
+  isAnimatingOverride?: boolean,
+): LightspearSliderInfo | undefined {
   const sliderTagMatch = xml.match(/<slider\b([^>]*)\/>/);
   if (!sliderTagMatch) return undefined;
   const sliderAttrs = sliderTagMatch[1];
@@ -418,17 +425,19 @@ function parseSliderFromXml(xml: string): LightspearSliderInfo | undefined {
 
   const minRaw = getXmlAttr(sliderAttrs, "min");
   const maxRaw = getXmlAttr(sliderAttrs, "max");
-  const stepRaw = getXmlAttr(animAttrs, "step");
   const playingRaw = getXmlAttr(animAttrs, "playing");
 
   const min = minRaw !== undefined ? Number(minRaw) : -5;
   const max = maxRaw !== undefined ? Number(maxRaw) : 5;
-  const step = stepRaw !== undefined ? Number(stepRaw) : 0.1;
+  const step =
+    explicitStep !== undefined && Number.isFinite(explicitStep) && explicitStep > 0
+      ? explicitStep
+      : undefined;
   return {
     min: Number.isFinite(min) ? min : -5,
     max: Number.isFinite(max) ? max : 5,
-    step: Number.isFinite(step) && step > 0 ? step : 0.1,
-    animating: playingRaw === "true",
+    ...(step !== undefined ? { step } : {}),
+    animating: isAnimatingOverride !== undefined ? isAnimatingOverride : playingRaw === "true",
   };
 }
 
@@ -835,8 +844,25 @@ function formatCasSolvePill(res: CasSolveResult): string {
   if (res.solutions.length === 0) {
     return "∅";
   }
-  const symList = res.solutions.map(formatCasLatexForDisplay);
+  const rawSymList = res.solutions.map(formatCasLatexForDisplay);
   const numList = res.numericSolutions.map(formatCompactNumber);
+
+  // If a solution is just a raw multi-digit decimal float (e.g. "-0.581138830084189666001"),
+  // display its compact rounded form instead of a 20-digit string, while preserving exact roots like "√2" or "π/2".
+  const isRawLongDecimal = (s: string) => /^-?\d+\.\d{5,}$/.test(s);
+  let numIdx = 0;
+  const symList = rawSymList.map((sym) => {
+    const compactNum = numIdx < numList.length ? numList[numIdx] : undefined;
+    if (compactNum !== undefined && isRawLongDecimal(sym)) {
+      numIdx += 1;
+      return compactNum;
+    }
+    if (compactNum !== undefined) {
+      numIdx += 1;
+    }
+    return sym;
+  });
+
   const hasDistinctNumericApprox =
     numList.length > 0 &&
     (numList.length !== symList.length || numList.some((numStr, i) => numStr !== symList[i]));
@@ -1053,6 +1079,130 @@ export function createAgenticBridge(
   const symbolicLatexMap = new Map<string, string>();
   const casResultMap = new Map<string, string>();
   const sliderMetaCache = new Map<string, LightspearSliderInfo | null>();
+  const explicitSliderSteps = new Map<string, number>();
+
+  interface SmoothSliderAnim {
+    speed: number;
+    direction: 1 | -1;
+    rawValue: number;
+    lastEmitted: number;
+  }
+  const animatingSliders = new Map<string, SmoothSliderAnim>();
+  let sliderAnimRafId: number | null = null;
+  let sliderAnimLastTs = 0;
+
+  function stopSliderAnimLoop(): void {
+    if (sliderAnimRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(sliderAnimRafId);
+    }
+    sliderAnimRafId = null;
+    sliderAnimLastTs = 0;
+  }
+
+  function clearAllSliderAnimations(): void {
+    animatingSliders.clear();
+    stopSliderAnimLoop();
+  }
+
+  function stepSmoothSliderAnimations(now: number): void {
+    sliderAnimRafId = null;
+    if (destroyed || animatingSliders.size === 0) {
+      sliderAnimLastTs = 0;
+      return;
+    }
+
+    const dt =
+      sliderAnimLastTs > 0 ? Math.min(Math.max((now - sliderAnimLastTs) / 1000, 0), 0.05) : 1 / 60;
+    sliderAnimLastTs = now;
+
+    for (const [name, anim] of [...animatingSliders.entries()]) {
+      if (!api.exists(name)) {
+        animatingSliders.delete(name);
+        sliderMetaCache.delete(name);
+        continue;
+      }
+
+      const info = getSliderInfoCached(name, "numeric");
+      const min = info?.min ?? -5;
+      const max = info?.max ?? 5;
+      const span = max - min;
+      if (!Number.isFinite(span) || span <= 0) continue;
+
+      // Full sweep across [min, max] takes 4 seconds at speed = 1 (smooth ping-pong like Desmos)
+      const velocity = (span / 4) * anim.speed;
+      let nextRaw = anim.rawValue + anim.direction * velocity * dt;
+
+      if (nextRaw >= max) {
+        const excess = nextRaw - max;
+        nextRaw = Math.max(min, max - excess);
+        anim.direction = -1;
+      } else if (nextRaw <= min) {
+        const excess = min - nextRaw;
+        nextRaw = Math.min(max, min + excess);
+        anim.direction = 1;
+      }
+      anim.rawValue = nextRaw;
+
+      const step = info?.step;
+      let nextVal = nextRaw;
+      if (step !== undefined && Number.isFinite(step) && step > 0) {
+        nextVal = min + Math.round((nextRaw - min) / step) * step;
+        nextVal = Math.min(max, Math.max(min, nextVal));
+      }
+
+      if (Math.abs(nextVal - anim.lastEmitted) > 1e-9) {
+        anim.lastEmitted = nextVal;
+        if (setNumericValueFast(name, nextVal, true)) {
+          emit({ type: "objectUpdated", sceneVersion, objectName: name });
+        }
+      }
+    }
+
+    if (!destroyed && animatingSliders.size > 0 && typeof requestAnimationFrame === "function") {
+      sliderAnimRafId = requestAnimationFrame(stepSmoothSliderAnimations);
+    } else {
+      sliderAnimLastTs = 0;
+    }
+  }
+
+  function setSliderAnimationState(name: string, animating: boolean, speed?: number): void {
+    // Always disable GeoGebra's built-in 6.7fps discrete timer so it never fights rAF
+    try {
+      api.setAnimating(name, false);
+    } catch {
+      // Ignore if not supported on this object
+    }
+
+    if (!animating) {
+      animatingSliders.delete(name);
+      if (animatingSliders.size === 0) {
+        stopSliderAnimLoop();
+      }
+      sliderMetaCache.delete(name);
+      return;
+    }
+
+    const currentVal = api.getValue(name);
+    const existing = animatingSliders.get(name);
+    const safeSpeed =
+      typeof speed === "number" && Number.isFinite(speed) && speed > 0
+        ? speed
+        : (existing?.speed ?? 1);
+    const startVal = Number.isFinite(currentVal) ? currentVal : 0;
+
+    animatingSliders.set(name, {
+      speed: safeSpeed,
+      direction: existing?.direction ?? 1,
+      rawValue: startVal,
+      lastEmitted: startVal,
+    });
+    sliderMetaCache.delete(name);
+
+    if (sliderAnimRafId === null && typeof requestAnimationFrame === "function") {
+      sliderAnimLastTs = typeof performance !== "undefined" ? performance.now() : 0;
+      sliderAnimRafId = requestAnimationFrame(stepSmoothSliderAnimations);
+    }
+  }
 
   interface HistoryEntry {
     xml: string;
@@ -1110,12 +1260,13 @@ export function createAgenticBridge(
 
   function getSliderInfoCached(name: string, objType: string): LightspearSliderInfo | undefined {
     if (objType !== "numeric" && objType !== "angle") return undefined;
+    const isAnimating = animatingSliders.has(name);
     if (sliderMetaCache.has(name)) {
       const cached = sliderMetaCache.get(name);
-      return cached ? { ...cached } : undefined;
+      return cached ? { ...cached, animating: isAnimating } : undefined;
     }
     const xml = api.getXML(name) || "";
-    const parsed = parseSliderFromXml(xml);
+    const parsed = parseSliderFromXml(xml, explicitSliderSteps.get(name), isAnimating);
     sliderMetaCache.set(name, parsed ?? null);
     return parsed ? { ...parsed } : undefined;
   }
@@ -1137,13 +1288,20 @@ export function createAgenticBridge(
     return result;
   }
 
-  function setNumericValueFast(name: string, value: number): boolean {
+  function setNumericValueFast(name: string, value: number, fromAnimator = false): boolean {
     if (destroyed || !name || !Number.isFinite(value)) return false;
     if (!api.exists(name)) return false;
     const prevSuppress = suppressNativeEvents;
     suppressNativeEvents = true;
     try {
       api.setValue(name, value);
+      if (!fromAnimator) {
+        const anim = animatingSliders.get(name);
+        if (anim) {
+          anim.rawValue = value;
+          anim.lastEmitted = value;
+        }
+      }
       if (!shouldStoreSymbolicLatex(api, name, casResultMap)) {
         symbolicLatexMap.delete(name);
       }
@@ -1253,14 +1411,140 @@ export function createAgenticBridge(
     return { ok: true, labels: changedDefs };
   }
 
+  function collectCasSceneContext(): CasSceneContext {
+    const functions: Record<string, { param: string; body: string }> = {};
+    const numbers: Record<string, number> = {};
+    const allNames = api.getAllObjectNames() ?? [];
+
+    for (const name of allNames) {
+      if (!api.exists(name) || !api.isDefined(name)) continue;
+      const objType = api.getObjectType(name);
+      if (objType === "numeric") {
+        const val = api.getValue(name);
+        if (Number.isFinite(val)) {
+          numbers[name] = val;
+        }
+      } else if (objType === "function") {
+        // Prefer GeoGebra's valueString (which already has numeric slider parameters substituted,
+        // e.g. "f(x) = 0.6 (x - 1)² - 1.5") so Cortex solves f(x) = 0 cleanly without misparsing `a (x - h)` as a function call
+        const rawDef = (
+          api.getValueString(name, false) ||
+          api.getDefinitionString(name, false) ||
+          api.getCommandString(name, false) ||
+          symbolicLatexMap.get(name) ||
+          ""
+        ).trim();
+        if (!rawDef) continue;
+        const normalized = normalizeGeoGebraFormula(rawDef);
+        const fnMatch = normalized.match(
+          new RegExp(`^${escapeRegex(name)}\\s*\\(\\s*([a-zA-Z])\\s*\\)\\s*[:=]\\s*(.+)$`),
+        );
+        if (fnMatch) {
+          functions[name] = { param: fnMatch[1], body: fnMatch[2].trim() };
+        } else if (!normalized.includes("=")) {
+          functions[name] = { param: "x", body: normalized };
+        }
+      }
+    }
+
+    return { functions, numbers };
+  }
+
+  function numericSolveFallbackInGeoGebra(argExpr: string, variable: string): number[] {
+    // Only attempt 1D numerical root finding for single-variable equations in GeoGebra
+    if (variable !== "x") return [];
+    const trimmed = argExpr.trim();
+    if (!trimmed) return [];
+
+    // Convert equation `lhs = rhs` to `(lhs) - (rhs)`
+    const eqParts = trimmed.split("=");
+    let diffExpr = trimmed;
+    if (eqParts.length === 2) {
+      const lhs = eqParts[0].trim();
+      const rhs = eqParts[1].trim();
+      if (!lhs || !rhs) return [];
+      diffExpr = `(${lhs}) - (${rhs})`;
+    } else if (eqParts.length > 2) {
+      return [];
+    }
+
+    const { bounds } = readEuclidianViewState(api);
+    const xmin = Number.isFinite(bounds.xmin) ? bounds.xmin : -10;
+    const xmax = Number.isFinite(bounds.xmax) ? bounds.xmax : 10;
+    const tmpFn = "__ls_cas_fn";
+    const tmpRootsPrefix = "__ls_cas_r";
+    const created: string[] = [];
+
+    try {
+      const beforeNames = new Set(api.getAllObjectNames() ?? []);
+      try {
+        api.evalLaTeX(`${tmpFn}(x) = ${diffExpr}`, 0);
+      } catch {
+        return [];
+      }
+      if (!api.exists(tmpFn)) return [];
+      created.push(tmpFn);
+
+      const rootsRes = evalSingleCommand(api, `${tmpRootsPrefix} = Roots(${tmpFn}, ${xmin}, ${xmax})`);
+      const afterNames = api.getAllObjectNames() ?? [];
+      for (const n of afterNames) {
+        if (!beforeNames.has(n) && n !== tmpFn) created.push(n);
+      }
+      if (!rootsRes.ok) return [];
+
+      const roots: number[] = [];
+      for (const lbl of rootsRes.labels) {
+        if (!api.exists(lbl) || !api.isDefined(lbl)) continue;
+        if (api.getObjectType(lbl) === "point") {
+          const rx = api.getXcoord(lbl);
+          if (Number.isFinite(rx)) {
+            roots.push(Math.abs(rx) < 1e-12 ? 0 : rx);
+          }
+        }
+      }
+      roots.sort((a, b) => a - b);
+      // Deduplicate closely spaced numerical roots
+      const deduped: number[] = [];
+      for (const r of roots) {
+        if (deduped.length === 0 || Math.abs(r - deduped[deduped.length - 1]) > 1e-5) {
+          deduped.push(r);
+        }
+      }
+      return deduped;
+    } finally {
+      for (let i = created.length - 1; i >= 0; i--) {
+        if (api.exists(created[i])) {
+          try {
+            api.deleteObject(created[i]);
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+      }
+    }
+  }
+
   async function evaluateParsedCasCall(
     rawInput: string,
     parsed: ParsedCasCall,
     targetName?: string,
   ): Promise<{ ok: true; labels: string[] } | { ok: false; message: string }> {
     const trimmedInput = rawInput.trim();
+    const sceneCtx = collectCasSceneContext();
+
     if (parsed.op === "solve") {
-      const solved = await casSolve(parsed.arg, parsed.variable);
+      let solved = await casSolve(parsed.arg, parsed.variable, sceneCtx);
+      // Fallback to GeoGebra numerical Roots(...) on visible viewport for transcendental equations (e.g. cos(x) = 0)
+      if (solved.solutions.length === 0 && solved.numericSolutions.length === 0) {
+        const numericRoots = numericSolveFallbackInGeoGebra(parsed.arg, solved.variable);
+        if (numericRoots.length > 0) {
+          solved = {
+            ...solved,
+            solutions: numericRoots.map(formatCompactNumber),
+            numericSolutions: numericRoots,
+          };
+        }
+      }
       const pill = formatCasSolvePill(solved);
       const listExpr =
         solved.numericSolutions.length > 0
@@ -1295,11 +1579,11 @@ export function createAgenticBridge(
 
     let resultLatex: string;
     if (parsed.op === "factor") {
-      resultLatex = (await casFactor(parsed.arg)).latex;
+      resultLatex = (await casFactor(parsed.arg, sceneCtx)).latex;
     } else if (parsed.op === "expand") {
-      resultLatex = (await casExpand(parsed.arg)).latex;
+      resultLatex = (await casExpand(parsed.arg, sceneCtx)).latex;
     } else {
-      resultLatex = (await casSimplify(parsed.arg)).latex;
+      resultLatex = (await casSimplify(parsed.arg, sceneCtx)).latex;
     }
 
     const displayPill = formatCasLatexForDisplay(resultLatex);
@@ -1421,6 +1705,9 @@ export function createAgenticBridge(
   };
   const onRemove = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
+    animatingSliders.delete(name);
+    if (animatingSliders.size === 0) stopSliderAnimLoop();
+    explicitSliderSteps.delete(name);
     symbolicLatexMap.delete(name);
     casResultMap.delete(name);
     sliderMetaCache.delete(name);
@@ -1448,6 +1735,8 @@ export function createAgenticBridge(
   };
   const onClear = () => {
     if (suppressNativeEvents || destroyed) return;
+    clearAllSliderAnimations();
+    explicitSliderSteps.clear();
     symbolicLatexMap.clear();
     casResultMap.clear();
     sliderMetaCache.clear();
@@ -1541,14 +1830,20 @@ export function createAgenticBridge(
       }
     } else if (mayMutate && beforeXml !== null) {
       if (!result.ok || opts.dryRun) {
-        suppressNativeEvents = true;
-        try {
-          api.setXML(beforeXml);
+        // Only invoke expensive api.setXML (~200ms) if the engine actually mutated!
+        if (api.getXML() !== beforeXml) {
+          suppressNativeEvents = true;
+          try {
+            api.setXML(beforeXml);
+            if (beforeSymbolicLatex) restoreSymbolicLatexMap(beforeSymbolicLatex);
+            if (beforeCasResults) restoreCasResultMap(beforeCasResults);
+            sliderMetaCache.clear();
+          } finally {
+            suppressNativeEvents = false;
+          }
+        } else {
           if (beforeSymbolicLatex) restoreSymbolicLatexMap(beforeSymbolicLatex);
           if (beforeCasResults) restoreCasResultMap(beforeCasResults);
-          sliderMetaCache.clear();
-        } finally {
-          suppressNativeEvents = false;
         }
         result.changed = false;
       } else if (result.changed) {
@@ -1605,6 +1900,8 @@ export function createAgenticBridge(
         };
 
       case "scene.clear":
+        clearAllSliderAnimations();
+        explicitSliderSteps.clear();
         api.newConstruction();
         commitUndoPoint();
         symbolicLatexMap.clear();
@@ -1940,9 +2237,7 @@ export function createAgenticBridge(
           api.setAnimationSpeed(name, patch.animationSpeed);
         }
         if (typeof patch.animating === "boolean") {
-          api.setAnimating(name, patch.animating);
-          if (patch.animating) api.startAnimation();
-          sliderMetaCache.delete(name);
+          setSliderAnimationState(name, patch.animating, typeof patch.animationSpeed === "number" ? patch.animationSpeed : undefined);
         }
 
         return {
@@ -1968,6 +2263,8 @@ export function createAgenticBridge(
         for (const n of names) {
           if (typeof n === "string" && api.exists(n)) {
             api.deleteObject(n);
+            animatingSliders.delete(n);
+            explicitSliderSteps.delete(n);
             symbolicLatexMap.delete(n);
             casResultMap.delete(n);
             sliderMetaCache.delete(n);
@@ -2161,12 +2458,19 @@ export function createAgenticBridge(
         }
         const min = typeof payload.min === "number" ? payload.min : -5;
         const max = typeof payload.max === "number" ? payload.max : 5;
-        const step = typeof payload.step === "number" ? payload.step : 0.1;
+        const hasExplicitStep =
+          typeof payload.step === "number" && Number.isFinite(payload.step) && payload.step > 0;
+        const ggbStep = hasExplicitStep ? (payload.step as number) : CONTINUOUS_GGB_STEP;
         const value = typeof payload.value === "number" ? payload.value : (min + max) / 2;
 
-        const createRes = evalSingleCommand(api, `${name} = Slider(${min}, ${max}, ${step})`);
+        const createRes = evalSingleCommand(api, `${name} = Slider(${min}, ${max}, ${ggbStep})`);
         if (!createRes.ok) {
           return makeError(cmd, "SLIDER_CREATE_FAILED", `Failed to create slider '${name}'`);
+        }
+        if (hasExplicitStep) {
+          explicitSliderSteps.set(name, payload.step as number);
+        } else {
+          explicitSliderSteps.delete(name);
         }
         symbolicLatexMap.delete(name);
         casResultMap.delete(name);
@@ -2220,23 +2524,33 @@ export function createAgenticBridge(
         if (hasMax && (typeof payload.max !== "number" || !Number.isFinite(payload.max))) {
           return makeError(cmd, "INVALID_PAYLOAD", "sliders.update 'max' must be a finite number", "max");
         }
+        const clearStep = payload.step === null || payload.step === 0;
         if (
           hasStep &&
-          (typeof payload.step !== "number" || !Number.isFinite(payload.step) || payload.step <= 0)
+          !clearStep &&
+          (typeof payload.step !== "number" || !Number.isFinite(payload.step) || payload.step < 0)
         ) {
           return makeError(
             cmd,
             "INVALID_PAYLOAD",
-            "sliders.update 'step' must be a positive finite number",
+            "sliders.update 'step' must be a positive finite number, 0, or null",
             "step",
           );
         }
 
         const currentXml = api.getXML(name) || "";
-        const existingSlider = parseSliderFromXml(currentXml);
+        const existingSlider = parseSliderFromXml(
+          currentXml,
+          explicitSliderSteps.get(name),
+          animatingSliders.has(name),
+        );
         const nextMin = hasMin ? (payload.min as number) : (existingSlider?.min ?? -5);
         const nextMax = hasMax ? (payload.max as number) : (existingSlider?.max ?? 5);
-        const nextStep = hasStep ? (payload.step as number) : (existingSlider?.step ?? 0.1);
+        const nextExplicitStep = hasStep
+          ? clearStep
+            ? undefined
+            : (payload.step as number)
+          : existingSlider?.step;
 
         if (nextMin >= nextMax) {
           return makeError(
@@ -2249,9 +2563,14 @@ export function createAgenticBridge(
         const updatedXml = patchSliderXml(currentXml, {
           min: nextMin,
           max: nextMax,
-          step: nextStep,
+          step: nextExplicitStep ?? CONTINUOUS_GGB_STEP,
         });
         api.evalXML(updatedXml);
+        if (nextExplicitStep !== undefined) {
+          explicitSliderSteps.set(name, nextExplicitStep);
+        } else {
+          explicitSliderSteps.delete(name);
+        }
         sliderMetaCache.delete(name);
 
         const currentVal = api.getValue(name);
@@ -2279,12 +2598,8 @@ export function createAgenticBridge(
         if (typeof name !== "string" || !api.exists(name)) {
           return makeError(cmd, "NOT_FOUND", `Slider '${String(name)}' does not exist`, "name");
         }
-        if (typeof payload.speed === "number") {
-          api.setAnimationSpeed(name, payload.speed);
-        }
-        api.setAnimating(name, animating);
-        if (animating) api.startAnimation();
-        sliderMetaCache.delete(name);
+        const speed = typeof payload.speed === "number" ? payload.speed : undefined;
+        setSliderAnimationState(name, animating, speed);
         return {
           ok: true,
           commandId: cmd.id,
@@ -2666,6 +2981,8 @@ export function createAgenticBridge(
         if (typeof payload.xml !== "string" || !payload.xml.trim()) {
           return makeError(cmd, "INVALID_PAYLOAD", "io.importXml requires non-empty 'xml'", "xml");
         }
+        clearAllSliderAnimations();
+        explicitSliderSteps.clear();
         api.setXML(payload.xml);
         symbolicLatexMap.clear();
         casResultMap.clear();
@@ -2694,6 +3011,8 @@ export function createAgenticBridge(
         if (typeof payload.base64 !== "string" || !payload.base64.trim()) {
           return makeError(cmd, "INVALID_PAYLOAD", "io.importGgb requires non-empty 'base64'", "base64");
         }
+        clearAllSliderAnimations();
+        explicitSliderSteps.clear();
         await new Promise<void>((resolve) => {
           let settled = false;
           const finish = () => {
@@ -2822,7 +3141,17 @@ export function createAgenticBridge(
             ? payload.variable.trim()
             : undefined;
         const plotSolutions = Boolean(payload.plotSolutions);
-        const solved = await casSolve(latex, variable);
+        let solved = await casSolve(latex, variable, collectCasSceneContext());
+        if (solved.solutions.length === 0 && solved.numericSolutions.length === 0) {
+          const numericRoots = numericSolveFallbackInGeoGebra(latex, solved.variable);
+          if (numericRoots.length > 0) {
+            solved = {
+              ...solved,
+              solutions: numericRoots.map(formatCompactNumber),
+              numericSolutions: numericRoots,
+            };
+          }
+        }
 
         if (!plotSolutions) {
           return {
@@ -3206,6 +3535,8 @@ export function createAgenticBridge(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      clearAllSliderAnimations();
+      explicitSliderSteps.clear();
       try {
         api.unregisterAddListener(onAdd);
         api.unregisterRemoveListener(onRemove);
