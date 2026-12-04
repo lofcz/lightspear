@@ -92,20 +92,10 @@ input {
   min-width: 0;
 }
 
-.ls-brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: var(--ls-accent);
-  color: #ffffff;
-  font-weight: 700;
-  font-size: 11px;
-  letter-spacing: -0.03em;
+.ls-brand-icon {
   flex-shrink: 0;
-  user-select: none;
+  display: block;
+  border-radius: 6px;
 }
 
 .ls-title-input {
@@ -171,10 +161,15 @@ input {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.ls-header-btn:hover,
+.ls-header-btn:hover:not(:disabled),
 .ls-header-btn[data-state="open"] {
   background: rgba(255, 255, 255, 0.11);
   color: #ffffff;
+}
+
+.ls-header-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .ls-header-btn:focus-visible {
@@ -502,14 +497,20 @@ input {
 
 .ls-geo-toolbar {
   height: 42px;
+  width: 100%;
+  min-width: 0;
   flex-shrink: 0;
   background: var(--ls-surface);
   border-bottom: 1px solid var(--ls-border);
   padding: 0 10px;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   z-index: 12;
 }
@@ -521,6 +522,7 @@ input {
 .ls-geo-primary-group,
 .ls-geo-dropdown-group {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
@@ -529,6 +531,7 @@ input {
 .ls-geo-tool-btn {
   width: 34px;
   height: 32px;
+  flex-shrink: 0;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -537,7 +540,7 @@ input {
   justify-content: center;
   padding: 0;
   cursor: pointer;
-  transition: background 110ms ease, border-color 110ms ease, transform 80ms ease;
+  transition: background 110ms ease, border-color 110ms ease, box-shadow 110ms ease, transform 80ms ease;
 }
 
 .ls-geo-tool-btn:hover:not(:disabled) {
@@ -548,9 +551,20 @@ input {
   transform: scale(0.96);
 }
 
+.ls-geo-tool-btn:focus-visible {
+  outline: 2px solid var(--ls-accent-border);
+  outline-offset: 1px;
+}
+
 .ls-geo-tool-btn.active {
   background: var(--ls-accent-soft);
   border-color: var(--ls-accent-border);
+  box-shadow: 0 1px 2px rgba(47, 114, 220, 0.1);
+}
+
+.ls-geo-tool-btn.active:hover:not(:disabled) {
+  background: #dceafe;
+  border-color: #7aa7f2;
 }
 
 .ls-geo-tool-btn:disabled {
@@ -569,6 +583,7 @@ input {
 .ls-geo-group-trigger {
   height: 30px;
   padding: 0 8px;
+  flex-shrink: 0;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -580,7 +595,7 @@ input {
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
 }
 
 .ls-geo-group-trigger:hover:not(:disabled),
@@ -589,10 +604,24 @@ input {
   color: #0f172a;
 }
 
+.ls-geo-group-trigger:focus-visible {
+  outline: 2px solid var(--ls-accent-border);
+  outline-offset: 1px;
+}
+
 .ls-geo-group-trigger.active {
   background: var(--ls-accent-soft);
   border-color: var(--ls-accent-border);
   color: #1d4ed8;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(47, 114, 220, 0.1);
+}
+
+.ls-geo-group-trigger.active:hover:not(:disabled),
+.ls-geo-group-trigger.active[data-state="open"] {
+  background: #dceafe;
+  border-color: #7aa7f2;
+  color: #1e40af;
 }
 
 .ls-geo-group-trigger:disabled {
@@ -600,9 +629,26 @@ input {
   cursor: default;
 }
 
+.ls-geo-group-label {
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
 .ls-geo-chevron {
   opacity: 0.65;
   margin-left: -1px;
+  flex-shrink: 0;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.ls-geo-group-trigger[data-state="open"] .ls-geo-chevron {
+  transform: rotate(180deg);
+  opacity: 0.9;
+}
+
+.ls-geo-group-trigger.active .ls-geo-chevron {
+  opacity: 0.9;
+  color: var(--ls-accent);
 }
 
 /* Canvas Viewport Host */
@@ -610,6 +656,7 @@ input {
 .ls-canvas-wrap {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   width: 100%;
   background: #ffffff;
@@ -617,28 +664,49 @@ input {
 }
 
 .ls-canvas-host {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  position: relative;
+  background: #ffffff;
+  overflow: hidden;
 }
 
 .ls-canvas-host .lightspear-engine-instance,
-.ls-canvas-host .ggbTransform {
+.ls-canvas-host .ggbTransform,
+.ls-canvas-host article,
+.ls-canvas-host .GeoGebraFrame,
+.ls-canvas-host .applet_scaler {
   width: 100% !important;
   height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
   transform: none !important;
-}
-
-.ls-canvas-host .GeoGebraFrame {
+  overflow: hidden !important;
   border: none !important;
+  outline: none !important;
   box-shadow: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #ffffff !important;
 }
 
-/* Suppress unstyled GWT error popups; errors flow through AgenticBridge */
+.ls-canvas-host canvas {
+  display: block;
+  border: none !important;
+  outline: none !important;
+}
+
+/* Suppress unstyled GWT error popups; errors surface inline in the expression list */
 .gwt-PopupPanel,
+.gwt-PopupPanelGlass,
+.gwt-DialogBox,
 .GeoGebraFrame .dialogComponent,
-.GeoGebraFrame .DialogBox {
+.GeoGebraFrame .DialogBox,
+.GeoGebraFrame .errorDialog {
   display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 .ls-overlay {
@@ -733,10 +801,19 @@ input {
   transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
 }
 
-.ls-float-btn:hover {
+.ls-float-btn:hover:not(:disabled) {
   background: var(--ls-surface-subtle);
   border-color: #b9c2cf;
   color: #0f172a;
+}
+
+.ls-float-btn:active:not(:disabled) {
+  background: #e9edf3;
+}
+
+.ls-float-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .ls-float-btn:focus-visible {
@@ -865,6 +942,10 @@ input {
 
 .ls-geo-menu {
   min-width: 268px;
+  max-height: min(440px, calc(100vh - 110px));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
 }
 
 .ls-presets-menu {

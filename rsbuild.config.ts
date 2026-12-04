@@ -11,6 +11,7 @@ export default defineConfig(({ command }) => {
     html: {
       template: "./index.html",
       inject: "body",
+      favicon: "./public/favicon.svg",
     },
     source: {
       entry: {

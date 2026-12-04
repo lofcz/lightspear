@@ -42,6 +42,7 @@ const pl: Translation = {
     showLabel: 'Pokaż etykietę',
     labelCaption: 'Etykieta',
     labelPlaceholder: 'Własna etykieta…',
+    lockObject: 'Zablokuj obiekt',
   },
   settings: {
     title: 'Ustawienia wykresu',
@@ -50,6 +51,7 @@ const pl: Translation = {
     xAxis: 'Oś X',
     yAxis: 'Oś Y',
     resetView: 'Resetuj widok',
+    fitObjects: 'Dopasuj do obiektów',
     zoomIn: 'Powiększ',
     zoomOut: 'Pomniejsz',
     exportGgb: 'Eksportuj .ggb',
@@ -142,6 +144,38 @@ const pl: Translation = {
     reflect: {
       label: 'Symetria osiowa',
       hint: 'Wybierz obiekt do odbicia, a następnie oś symetrii',
+    },
+    extremum: {
+      label: 'Ekstrema',
+      hint: 'Kliknij funkcję, aby zaznaczyć jej lokalne minima i maksima',
+    },
+    roots: {
+      label: 'Miejsca zerowe',
+      hint: 'Kliknij funkcję, aby znaleźć jej punkty przecięcia z osią X',
+    },
+    tangent: {
+      label: 'Styczna',
+      hint: 'Wybierz punkt oraz okrąg lub funkcję',
+    },
+    circle3: {
+      label: 'Okrąg (3 pkt)',
+      hint: 'Wybierz trzy punkty na okręgu',
+    },
+    regularPolygon: {
+      label: 'Wielokąt foremny',
+      hint: 'Wybierz dwa punkty, a następnie wpisz liczbę wierzchołków',
+    },
+    slope: {
+      label: 'Nachylenie',
+      hint: 'Wybierz prostą lub odcinek, aby zmierzyć nachylenie',
+    },
+    reflectPoint: {
+      label: 'Symetria środkowa',
+      hint: 'Wybierz obiekt, a następnie środek symetrii',
+    },
+    translateVector: {
+      label: 'Przesunięcie o wektor',
+      hint: 'Wybierz obiekt, a następnie wektor przesunięcia',
     },
   },
   presets: {

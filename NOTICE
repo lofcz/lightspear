@@ -13,7 +13,7 @@ This product includes software derived from the EUPL v1.2 source code of GeoGebr
   Licensed under the European Union Public Licence (EUPL) v1.2
 
 Additional runtime components:
-  - Giac (fr.ujf-grenoble:giac-gwt) — GNU GPL v3
+  - Cortex Compute Engine (@cortex-js/compute-engine) — MIT
   - QuickJS Emscripten — MIT
   - fflate — MIT
   - MathLive (@lofcz/mathlive) — MIT

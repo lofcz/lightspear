@@ -165,6 +165,10 @@ type RootTranslation = {
 		 * C​u​s​t​o​m​ ​l​a​b​e​l​…
 		 */
 		labelPlaceholder: string
+		/**
+		 * L​o​c​k​ ​o​b​j​e​c​t
+		 */
+		lockObject: string
 	}
 	settings: {
 		/**
@@ -191,6 +195,10 @@ type RootTranslation = {
 		 * R​e​s​e​t​ ​v​i​e​w
 		 */
 		resetView: string
+		/**
+		 * F​i​t​ ​t​o​ ​o​b​j​e​c​t​s
+		 */
+		fitObjects: string
 		/**
 		 * Z​o​o​m​ ​i​n
 		 */
@@ -431,6 +439,86 @@ type RootTranslation = {
 			 */
 			hint: string
 		}
+		extremum: {
+			/**
+			 * E​x​t​r​e​m​u​m
+			 */
+			label: string
+			/**
+			 * C​l​i​c​k​ ​a​ ​f​u​n​c​t​i​o​n​ ​t​o​ ​m​a​r​k​ ​i​t​s​ ​l​o​c​a​l​ ​m​i​n​i​m​a​ ​a​n​d​ ​m​a​x​i​m​a
+			 */
+			hint: string
+		}
+		roots: {
+			/**
+			 * R​o​o​t​s
+			 */
+			label: string
+			/**
+			 * C​l​i​c​k​ ​a​ ​f​u​n​c​t​i​o​n​ ​t​o​ ​f​i​n​d​ ​i​t​s​ ​x​-​i​n​t​e​r​c​e​p​t​s
+			 */
+			hint: string
+		}
+		tangent: {
+			/**
+			 * T​a​n​g​e​n​t
+			 */
+			label: string
+			/**
+			 * S​e​l​e​c​t​ ​a​ ​p​o​i​n​t​ ​a​n​d​ ​a​ ​c​i​r​c​l​e​ ​o​r​ ​f​u​n​c​t​i​o​n
+			 */
+			hint: string
+		}
+		circle3: {
+			/**
+			 * C​i​r​c​l​e​ ​(​3​ ​p​t​s​)
+			 */
+			label: string
+			/**
+			 * S​e​l​e​c​t​ ​t​h​r​e​e​ ​p​o​i​n​t​s​ ​o​n​ ​t​h​e​ ​c​i​r​c​l​e
+			 */
+			hint: string
+		}
+		regularPolygon: {
+			/**
+			 * R​e​g​u​l​a​r​ ​P​o​l​y​g​o​n
+			 */
+			label: string
+			/**
+			 * S​e​l​e​c​t​ ​t​w​o​ ​p​o​i​n​t​s​,​ ​t​h​e​n​ ​e​n​t​e​r​ ​v​e​r​t​e​x​ ​c​o​u​n​t
+			 */
+			hint: string
+		}
+		slope: {
+			/**
+			 * S​l​o​p​e
+			 */
+			label: string
+			/**
+			 * S​e​l​e​c​t​ ​a​ ​l​i​n​e​ ​o​r​ ​s​e​g​m​e​n​t​ ​t​o​ ​m​e​a​s​u​r​e​ ​i​t​s​ ​s​l​o​p​e
+			 */
+			hint: string
+		}
+		reflectPoint: {
+			/**
+			 * R​e​f​l​e​c​t​ ​(​P​o​i​n​t​)
+			 */
+			label: string
+			/**
+			 * S​e​l​e​c​t​ ​a​n​ ​o​b​j​e​c​t​,​ ​t​h​e​n​ ​t​h​e​ ​c​e​n​t​e​r​ ​p​o​i​n​t
+			 */
+			hint: string
+		}
+		translateVector: {
+			/**
+			 * T​r​a​n​s​l​a​t​e
+			 */
+			label: string
+			/**
+			 * S​e​l​e​c​t​ ​a​n​ ​o​b​j​e​c​t​,​ ​t​h​e​n​ ​a​ ​t​r​a​n​s​l​a​t​i​o​n​ ​v​e​c​t​o​r
+			 */
+			hint: string
+		}
 	}
 	presets: {
 		quadratic: {
@@ -626,6 +714,10 @@ export type TranslationFunctions = {
 		 * Custom label…
 		 */
 		labelPlaceholder: () => LocalizedString
+		/**
+		 * Lock object
+		 */
+		lockObject: () => LocalizedString
 	}
 	settings: {
 		/**
@@ -652,6 +744,10 @@ export type TranslationFunctions = {
 		 * Reset view
 		 */
 		resetView: () => LocalizedString
+		/**
+		 * Fit to objects
+		 */
+		fitObjects: () => LocalizedString
 		/**
 		 * Zoom in
 		 */
@@ -889,6 +985,86 @@ export type TranslationFunctions = {
 			label: () => LocalizedString
 			/**
 			 * Select object to reflect, then mirror line
+			 */
+			hint: () => LocalizedString
+		}
+		extremum: {
+			/**
+			 * Extremum
+			 */
+			label: () => LocalizedString
+			/**
+			 * Click a function to mark its local minima and maxima
+			 */
+			hint: () => LocalizedString
+		}
+		roots: {
+			/**
+			 * Roots
+			 */
+			label: () => LocalizedString
+			/**
+			 * Click a function to find its x-intercepts
+			 */
+			hint: () => LocalizedString
+		}
+		tangent: {
+			/**
+			 * Tangent
+			 */
+			label: () => LocalizedString
+			/**
+			 * Select a point and a circle or function
+			 */
+			hint: () => LocalizedString
+		}
+		circle3: {
+			/**
+			 * Circle (3 pts)
+			 */
+			label: () => LocalizedString
+			/**
+			 * Select three points on the circle
+			 */
+			hint: () => LocalizedString
+		}
+		regularPolygon: {
+			/**
+			 * Regular Polygon
+			 */
+			label: () => LocalizedString
+			/**
+			 * Select two points, then enter vertex count
+			 */
+			hint: () => LocalizedString
+		}
+		slope: {
+			/**
+			 * Slope
+			 */
+			label: () => LocalizedString
+			/**
+			 * Select a line or segment to measure its slope
+			 */
+			hint: () => LocalizedString
+		}
+		reflectPoint: {
+			/**
+			 * Reflect (Point)
+			 */
+			label: () => LocalizedString
+			/**
+			 * Select an object, then the center point
+			 */
+			hint: () => LocalizedString
+		}
+		translateVector: {
+			/**
+			 * Translate
+			 */
+			label: () => LocalizedString
+			/**
+			 * Select an object, then a translation vector
 			 */
 			hint: () => LocalizedString
 		}

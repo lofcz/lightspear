@@ -2,19 +2,26 @@ import type { EuclidianModeValue, GgbApi } from "../engine/types";
 
 export type LightspearCommandType =
   | "scene.get"
+  | "scene.summary"
   | "scene.clear"
+  | "objects.get"
+  | "objects.list"
   | "objects.eval"
   | "objects.evalLatex"
   | "objects.evalMathml"
   | "objects.update"
   | "objects.delete"
   | "objects.rename"
+  | "geometry.construct"
+  | "geometry.measure"
   | "sliders.create"
   | "sliders.update"
   | "sliders.animate"
   | "tools.setMode"
   | "view.getBounds"
   | "view.setBounds"
+  | "view.zoom"
+  | "view.fitObjects"
   | "view.setAxes"
   | "view.setGrid"
   | "view.reset"
@@ -24,7 +31,14 @@ export type LightspearCommandType =
   | "io.exportXml"
   | "io.importXml"
   | "io.exportGgb"
-  | "io.importGgb";
+  | "io.importGgb"
+  | "io.exportSvg"
+  | "cas.simplify"
+  | "cas.expand"
+  | "cas.factor"
+  | "cas.solve"
+  | "cas.differentiate"
+  | "cas.evaluate";
 
 export interface LightspearCommandMeta {
   commit?: boolean;
@@ -85,6 +99,26 @@ export interface LightspearViewBounds {
   ymax: number;
 }
 
+export interface LightspearSetBoundsParams extends LightspearViewBounds {
+  lockAspect?: boolean;
+}
+
+export interface LightspearViewZoomParams {
+  factor: number;
+  centerX?: number;
+  centerY?: number;
+}
+
+export interface LightspearViewFitParams {
+  names?: string[];
+  padding?: number;
+}
+
+export interface LightspearViewFitResult {
+  bounds: LightspearViewBounds;
+  fittedCount: number;
+}
+
 export interface LightspearAxesVisible {
   x: boolean;
   y: boolean;
@@ -111,6 +145,7 @@ export interface LightspearSceneObject {
   pointSize: number;
   independent: boolean;
   defined: boolean;
+  fixed: boolean;
   slider?: LightspearSliderInfo;
 }
 
@@ -122,6 +157,179 @@ export interface LightspearSceneSnapshot {
   bounds: LightspearViewBounds;
   objectCount: number;
   objects: LightspearSceneObject[];
+}
+
+export interface LightspearSceneSummarySlider {
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  animating: boolean;
+}
+
+export interface LightspearSceneSummaryObject {
+  name: string;
+  type: string;
+  expression: string;
+  value?: number;
+  coords?: { x: number; y: number };
+  visible: boolean;
+  color: string;
+  slider?: LightspearSceneSummarySlider;
+}
+
+export interface LightspearSceneSummary {
+  sceneVersion: number;
+  mode: number;
+  bounds: LightspearViewBounds;
+  gridVisible: boolean;
+  axesVisible: LightspearAxesVisible;
+  objectCount: number;
+  objects: LightspearSceneSummaryObject[];
+}
+
+export interface LightspearObjectListFilter {
+  type?: string;
+  visible?: boolean;
+  independent?: boolean;
+}
+
+export interface LightspearEvalLatexParams {
+  latex: string;
+  targetName?: string;
+  mode?: number;
+}
+
+export type LightspearGeometryConstructKind =
+  | "point"
+  | "segment"
+  | "line"
+  | "ray"
+  | "vector"
+  | "midpoint"
+  | "perpendicular"
+  | "parallel"
+  | "bisector"
+  | "angleBisector"
+  | "tangent"
+  | "circle"
+  | "circumcircle"
+  | "polygon"
+  | "regularPolygon"
+  | "intersect"
+  | "reflect"
+  | "translate"
+  | "rotate"
+  | "extremum"
+  | "roots";
+
+export type LightspearGeometryArg = string | number | [number, number] | { x: number; y: number };
+
+export interface LightspearGeometryConstructParams {
+  kind: LightspearGeometryConstructKind;
+  args: LightspearGeometryArg[];
+  name?: string;
+  color?: string;
+  lineThickness?: number;
+  labelVisible?: boolean;
+}
+
+export type LightspearGeometryMeasureKind = "distance" | "angle" | "area" | "slope";
+
+export interface LightspearGeometryMeasureParams {
+  kind: LightspearGeometryMeasureKind;
+  targets: string[];
+  keepObject?: boolean;
+}
+
+export interface LightspearGeometryMeasureResult {
+  kind: LightspearGeometryMeasureKind;
+  targets: string[];
+  value: number;
+  valueString: string;
+  objectName?: string;
+}
+
+export interface LightspearCasSimplifyParams {
+  latex: string;
+}
+
+export interface LightspearCasSimplifyResult {
+  input: string;
+  latex: string;
+  json: unknown;
+  numeric?: number;
+}
+
+export interface LightspearCasExpandParams {
+  latex: string;
+}
+
+export interface LightspearCasExpandResult {
+  input: string;
+  latex: string;
+  json: unknown;
+}
+
+export interface LightspearCasFactorParams {
+  latex: string;
+}
+
+export interface LightspearCasFactorResult {
+  input: string;
+  latex: string;
+  json: unknown;
+}
+
+export interface LightspearCasSolveParams {
+  latex: string;
+  variable?: string;
+  plotSolutions?: boolean;
+}
+
+export interface LightspearCasSolveResult {
+  input: string;
+  variable: string;
+  solutions: string[];
+  numericSolutions: number[];
+  plottedLabels?: string[];
+  objects?: LightspearSceneObject[];
+}
+
+export interface LightspearCasDifferentiateParams {
+  latex: string;
+  variable?: string;
+  order?: number;
+  plot?: boolean;
+  name?: string;
+}
+
+export interface LightspearCasDifferentiateResult {
+  input: string;
+  variable: string;
+  order: number;
+  latex: string;
+  json: unknown;
+  plottedLabels?: string[];
+  objects?: LightspearSceneObject[];
+}
+
+export interface LightspearCasEvaluateParams {
+  latex: string;
+}
+
+export interface LightspearCasEvaluateResult {
+  input: string;
+  latex: string;
+  numeric?: number;
+  json: unknown;
+}
+
+export interface LightspearManifest {
+  name: "lightspear";
+  version: string;
+  domains: string[];
+  commands: LightspearCommandDescriptor[];
 }
 
 export interface LightspearBridgeEvent {
@@ -171,6 +379,10 @@ export interface LightspearObjectPatch {
 export interface LightspearController {
   readonly api: GgbApi;
   getState(): LightspearSceneSnapshot;
+  inspectObjectFast(name: string): LightspearSceneObject | null;
+  inspectObjectsFast(names?: string[]): LightspearSceneObject[];
+  setNumericValueFast(name: string, value: number): boolean;
+  commitUndoPoint(): void;
   execute<TData = unknown>(command: LightspearAgentCommand): Promise<LightspearCommandResult<TData>>;
   executeBatch(
     commands: LightspearAgentCommand[],
@@ -181,19 +393,23 @@ export interface LightspearController {
   domains(): string[];
   describe(type: string): LightspearCommandDescriptor | undefined;
   docs(): LightspearCommandDescriptor[];
+  manifest(): LightspearManifest;
 
   // Typed domain convenience wrappers
   scene: {
     get(): Promise<LightspearCommandResult<LightspearSceneSnapshot>>;
+    summary(): Promise<LightspearCommandResult<LightspearSceneSummary>>;
     clear(): Promise<LightspearCommandResult<LightspearSceneSnapshot>>;
   };
   objects: {
+    get(name: string): Promise<LightspearCommandResult<LightspearSceneObject>>;
+    list(filter?: LightspearObjectListFilter): Promise<LightspearCommandResult<LightspearSceneObject[]>>;
     eval(
       command: string | string[],
       meta?: LightspearCommandMeta,
     ): Promise<LightspearCommandResult<{ labels: string[]; objects: LightspearSceneObject[] }>>;
     evalLatex(
-      latex: string,
+      latex: string | LightspearEvalLatexParams,
       meta?: LightspearCommandMeta,
     ): Promise<LightspearCommandResult<{ labels: string[]; objects: LightspearSceneObject[] }>>;
     evalMathml(
@@ -214,6 +430,16 @@ export interface LightspearController {
       newName: string,
       meta?: LightspearCommandMeta,
     ): Promise<LightspearCommandResult<{ oldName: string; newName: string }>>;
+  };
+  geometry: {
+    construct(
+      params: LightspearGeometryConstructParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<{ labels: string[]; objects: LightspearSceneObject[] }>>;
+    measure(
+      params: LightspearGeometryMeasureParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearGeometryMeasureResult>>;
   };
   sliders: {
     create(
@@ -240,12 +466,20 @@ export interface LightspearController {
   view: {
     getBounds(): Promise<LightspearCommandResult<LightspearViewBounds>>;
     setBounds(
-      bounds: LightspearViewBounds,
+      bounds: LightspearSetBoundsParams,
       meta?: LightspearCommandMeta,
     ): Promise<LightspearCommandResult<LightspearViewBounds>>;
+    zoom(
+      params: LightspearViewZoomParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearViewBounds>>;
+    fitObjects(
+      params?: LightspearViewFitParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearViewFitResult>>;
     setAxes(x: boolean, y?: boolean, meta?: LightspearCommandMeta): Promise<LightspearCommandResult>;
     setGrid(visible: boolean, meta?: LightspearCommandMeta): Promise<LightspearCommandResult>;
-    reset(meta?: LightspearCommandMeta): Promise<LightspearCommandResult>;
+    reset(meta?: LightspearCommandMeta): Promise<LightspearCommandResult<LightspearViewBounds>>;
     screenshot(options?: {
       scale?: number;
       transparent?: boolean;
@@ -260,6 +494,29 @@ export interface LightspearController {
     importXml(xml: string): Promise<LightspearCommandResult<LightspearSceneSnapshot>>;
     exportGgb(): Promise<LightspearCommandResult<{ base64: string }>>;
     importGgb(base64: string): Promise<LightspearCommandResult<LightspearSceneSnapshot>>;
+    exportSvg(): Promise<LightspearCommandResult<{ svg: string }>>;
+  };
+  cas: {
+    simplify(
+      latexOrParams: string | LightspearCasSimplifyParams,
+    ): Promise<LightspearCommandResult<LightspearCasSimplifyResult>>;
+    expand(
+      latexOrParams: string | LightspearCasExpandParams,
+    ): Promise<LightspearCommandResult<LightspearCasExpandResult>>;
+    factor(
+      latexOrParams: string | LightspearCasFactorParams,
+    ): Promise<LightspearCommandResult<LightspearCasFactorResult>>;
+    solve(
+      latexOrParams: string | LightspearCasSolveParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearCasSolveResult>>;
+    differentiate(
+      latexOrParams: string | LightspearCasDifferentiateParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearCasDifferentiateResult>>;
+    evaluate(
+      latexOrParams: string | LightspearCasEvaluateParams,
+    ): Promise<LightspearCommandResult<LightspearCasEvaluateResult>>;
   };
   destroy(): void;
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as Slider from "@radix-ui/react-slider";
 import { useI18nContext } from "../../i18n/i18n-react";
 import "./components.css";
@@ -10,6 +10,7 @@ export interface DesmosSliderProps {
   max: number;
   step: number;
   onChange: (value: number) => void;
+  onCommit?: () => void;
   onBoundsChange: (bounds: { min?: number; max?: number; step?: number }) => void;
 }
 
@@ -19,32 +20,53 @@ function formatNumber(n: number): string {
   return Object.is(rounded, -0) ? "0" : String(rounded);
 }
 
-export function DesmosSlider({
+function parseFiniteNumber(raw: string): number | null {
+  const trimmed = raw.trim().replace(",", ".");
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export const DesmosSlider = React.memo(function DesmosSlider({
   name,
   value,
   min,
   max,
   step,
   onChange,
+  onCommit,
   onBoundsChange,
 }: DesmosSliderProps) {
   const { LL } = useI18nContext();
+
+  const safeMin = Number.isFinite(min) ? min : -10;
+  const safeMax = Number.isFinite(max) && max > safeMin ? max : safeMin + 10;
+  const span = safeMax - safeMin;
+  const fallbackStep = span >= 1 ? 0.1 : Number((span / 100).toPrecision(2)) || 0.01;
+  const safeStep = Number.isFinite(step) && step > 0 ? step : fallbackStep;
+  const effectiveStep = Math.min(safeStep, span);
+  const clampedValue = Math.min(
+    safeMax,
+    Math.max(safeMin, Number.isFinite(value) ? value : safeMin),
+  );
+
   const [editingBounds, setEditingBounds] = useState(false);
-  const [minDraft, setMinDraft] = useState(() => formatNumber(min));
-  const [maxDraft, setMaxDraft] = useState(() => formatNumber(max));
-  const [stepDraft, setStepDraft] = useState(() => formatNumber(step));
+  const [minDraft, setMinDraft] = useState(() => formatNumber(safeMin));
+  const [maxDraft, setMaxDraft] = useState(() => formatNumber(safeMax));
+  const [stepDraft, setStepDraft] = useState(() => formatNumber(safeStep));
   const [focusTarget, setFocusTarget] = useState<"min" | "max" | null>(null);
 
   const minInputRef = useRef<HTMLInputElement | null>(null);
   const maxInputRef = useRef<HTMLInputElement | null>(null);
+  const suppressBlurCommitRef = useRef(false);
 
   useEffect(() => {
     if (!editingBounds) {
-      setMinDraft(formatNumber(min));
-      setMaxDraft(formatNumber(max));
-      setStepDraft(formatNumber(step));
+      setMinDraft(formatNumber(safeMin));
+      setMaxDraft(formatNumber(safeMax));
+      setStepDraft(formatNumber(safeStep));
     }
-  }, [min, max, step, editingBounds]);
+  }, [safeMin, safeMax, safeStep, editingBounds]);
 
   useEffect(() => {
     if (!editingBounds || !focusTarget) return;
@@ -56,32 +78,14 @@ export function DesmosSlider({
     setFocusTarget(null);
   }, [editingBounds, focusTarget]);
 
-  const safeMin = Number.isFinite(min) ? min : -10;
-  const safeMax = Number.isFinite(max) && max > safeMin ? max : safeMin + 10;
-  const safeStep = Number.isFinite(step) && step > 0 ? step : 0.1;
-  const clampedValue = Math.min(safeMax, Math.max(safeMin, Number.isFinite(value) ? value : safeMin));
+  const commitBounds = useCallback(() => {
+    const parsedMin = parseFiniteNumber(minDraft);
+    const parsedMax = parseFiniteNumber(maxDraft);
+    const parsedStep = parseFiniteNumber(stepDraft);
 
-  const openBoundsEditor = (which: "min" | "max") => {
-    if (editingBounds) {
-      commitBounds();
-      setEditingBounds(false);
-      return;
-    }
-    setMinDraft(formatNumber(safeMin));
-    setMaxDraft(formatNumber(safeMax));
-    setStepDraft(formatNumber(safeStep));
-    setFocusTarget(which);
-    setEditingBounds(true);
-  };
-
-  const commitBounds = () => {
-    const parsedMin = Number(minDraft.trim());
-    const parsedMax = Number(maxDraft.trim());
-    const parsedStep = Number(stepDraft.trim());
-
-    const nextMin = Number.isFinite(parsedMin) ? parsedMin : safeMin;
-    const nextMax = Number.isFinite(parsedMax) ? parsedMax : safeMax;
-    const nextStep = Number.isFinite(parsedStep) && parsedStep > 0 ? parsedStep : safeStep;
+    const nextMin = parsedMin ?? safeMin;
+    const nextMax = parsedMax ?? safeMax;
+    const nextStep = parsedStep !== null && parsedStep > 0 ? parsedStep : safeStep;
 
     if (nextMin >= nextMax) {
       setMinDraft(formatNumber(safeMin));
@@ -98,28 +102,90 @@ export function DesmosSlider({
     if (Object.keys(patch).length > 0) {
       onBoundsChange(patch);
     }
-  };
+  }, [minDraft, maxDraft, stepDraft, safeMin, safeMax, safeStep, min, max, step, onBoundsChange]);
 
-  const handleBoundsKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      commitBounds();
-      setEditingBounds(false);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
+  const openBoundsEditor = useCallback(
+    (which: "min" | "max") => {
+      if (editingBounds) {
+        suppressBlurCommitRef.current = true;
+        commitBounds();
+        setEditingBounds(false);
+        return;
+      }
+      suppressBlurCommitRef.current = false;
       setMinDraft(formatNumber(safeMin));
       setMaxDraft(formatNumber(safeMax));
       setStepDraft(formatNumber(safeStep));
-      setEditingBounds(false);
-    }
-  };
+      setFocusTarget(which);
+      setEditingBounds(true);
+    },
+    [editingBounds, commitBounds, safeMin, safeMax, safeStep],
+  );
 
-  const handleBoundsContainerBlur = (e: React.FocusEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-      commitBounds();
-      setEditingBounds(false);
+  const handleBoundsKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressBlurCommitRef.current = true;
+        commitBounds();
+        setEditingBounds(false);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressBlurCommitRef.current = true;
+        setMinDraft(formatNumber(safeMin));
+        setMaxDraft(formatNumber(safeMax));
+        setStepDraft(formatNumber(safeStep));
+        setEditingBounds(false);
+      }
+    },
+    [commitBounds, safeMin, safeMax, safeStep],
+  );
+
+  const handleBoundsContainerBlur = useCallback(
+    (e: React.FocusEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        if (suppressBlurCommitRef.current) {
+          suppressBlurCommitRef.current = false;
+          return;
+        }
+        commitBounds();
+        setEditingBounds(false);
+      }
+    },
+    [commitBounds],
+  );
+
+  const handleValueChange = useCallback(
+    (vals: number[]) => {
+      const next = vals[0];
+      if (typeof next === "number" && Number.isFinite(next)) {
+        const clamped = Math.min(safeMax, Math.max(safeMin, next));
+        onChange(clamped);
+      }
+    },
+    [safeMin, safeMax, onChange],
+  );
+
+  const handleValueCommit = useCallback(() => {
+    onCommit?.();
+  }, [onCommit]);
+
+  const handleSliderKeyDown = useCallback((e: React.KeyboardEvent<HTMLSpanElement>) => {
+    if (
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight" ||
+      e.key === "ArrowUp" ||
+      e.key === "ArrowDown" ||
+      e.key === "Home" ||
+      e.key === "End" ||
+      e.key === "PageUp" ||
+      e.key === "PageDown"
+    ) {
+      e.stopPropagation();
     }
-  };
+  }, []);
 
   return (
     <div className="ls-dslider" onClick={(e) => e.stopPropagation()}>
@@ -141,15 +207,12 @@ export function DesmosSlider({
           className="ls-dslider-root"
           min={safeMin}
           max={safeMax}
-          step={safeStep}
+          step={effectiveStep}
           value={[clampedValue]}
           aria-label={name}
-          onValueChange={(vals) => {
-            const next = vals[0];
-            if (typeof next === "number" && Number.isFinite(next)) {
-              onChange(next);
-            }
-          }}
+          onValueChange={handleValueChange}
+          onValueCommit={handleValueCommit}
+          onKeyDown={handleSliderKeyDown}
         >
           <Slider.Track className="ls-dslider-track">
             <Slider.Range className="ls-dslider-range" />
@@ -221,4 +284,4 @@ export function DesmosSlider({
       )}
     </div>
   );
-}
+});

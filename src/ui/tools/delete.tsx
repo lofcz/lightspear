@@ -1,48 +1,64 @@
-import type React from "react";
+import React from "react";
 import { EuclidianMode } from "../../engine/types";
 import type { GeometryToolGlyphProps, GeometryToolModule } from "./types";
 
-const ACCENT = "#dc2626";
-const INACTIVE_INK = "#334155";
+const ACCENT = "#c74440";
+const SLATE_INK = "#334155";
 
-const DeleteGlyph: React.FC<GeometryToolGlyphProps> = ({
-  active = false,
-  size = 20,
-}) => {
-  const ink = active ? ACCENT : INACTIVE_INK;
+const DeleteGlyph: React.FC<GeometryToolGlyphProps> = React.memo(
+  ({ active = false, size = 20 }: GeometryToolGlyphProps) => {
+    const ink = active ? ACCENT : SLATE_INK;
 
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden="true"
-    >
-      {active && (
-        <circle cx={10} cy={10} r={8.5} fill={ACCENT} fillOpacity={0.1} />
-      )}
-      <circle
-        cx={10}
-        cy={10}
-        r={6.5}
-        fill={ACCENT}
-        fillOpacity={active ? 0.1 : 0.04}
-        stroke={ink}
-        strokeWidth={1.65}
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 20 20"
+        fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
-      />
-      <path
-        d="M7.5 7.5L12.5 12.5M12.5 7.5L7.5 12.5"
-        stroke={ACCENT}
-        strokeWidth={1.75}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-};
+        aria-hidden="true"
+      >
+        {/* Outer Mafs active halo */}
+        {active && (
+          <circle cx={10} cy={10} r={8.5} fill={ACCENT} fillOpacity={0.12} />
+        )}
+
+        {/* Crisp geometric target circle with subtle crimson wash */}
+        <circle
+          cx={10}
+          cy={10}
+          r={6.35}
+          fill={ACCENT}
+          fillOpacity={active ? 0.11 : 0.045}
+          stroke={ink}
+          strokeWidth={1.7}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+
+        {/* Soft inner crimson halo behind the X mark */}
+        <circle
+          cx={10}
+          cy={10}
+          r={4.2}
+          fill={ACCENT}
+          fillOpacity={active ? 0.16 : 0.09}
+        />
+
+        {/* Crisp crimson X mark */}
+        <path
+          d="M 7.35 7.35 L 12.65 12.65 M 12.65 7.35 L 7.35 12.65"
+          stroke={ACCENT}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  },
+);
+DeleteGlyph.displayName = "DeleteGlyph";
 
 export const deleteTool: GeometryToolModule = {
   id: "delete",
@@ -53,5 +69,6 @@ export const deleteTool: GeometryToolModule = {
   accent: ACCENT,
   steps: 1,
   cursor: "pointer",
+  targetKind: "object",
   Glyph: DeleteGlyph,
 };

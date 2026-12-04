@@ -55,6 +55,16 @@ const bundleCssPath = path.join(ROOT, "public", "engine", "css", "bundles", "sim
 fs.mkdirSync(path.dirname(bundleCssPath), { recursive: true });
 fs.writeFileSync(bundleCssPath, "\n", "utf8");
 
+// Include MIT canvas-to-svg runtime helper so api.exportSVG works offline.
+const svgHelperDst = path.join(PUBLIC_ENGINE, "js", "canvas-to-svg.umd.min.js");
+fs.mkdirSync(path.dirname(svgHelperDst), { recursive: true });
+const svgHelperContent = execFileSync(
+  "git",
+  ["-C", UPSTREAM_DIR, "show", "HEAD:source/web/web/src/main/resources/org/geogebra/web/pub/js/canvas-to-svg.umd.min.js"],
+  { encoding: "utf8" },
+);
+fs.writeFileSync(svgHelperDst, svgHelperContent, "utf8");
+
 let totalBytes = 0;
 let fileCount = 0;
 function measure(dir) {

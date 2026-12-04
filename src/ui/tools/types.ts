@@ -8,6 +8,8 @@ export type ToolI18nKey =
   | "point"
   | "intersect"
   | "midpoint"
+  | "extremum"
+  | "roots"
   | "delete"
   | "segment"
   | "line"
@@ -17,13 +19,19 @@ export type ToolI18nKey =
   | "parallel"
   | "bisector"
   | "angleBisector"
+  | "tangent"
   | "circle2"
+  | "circle3"
   | "compass"
   | "polygon"
+  | "regularPolygon"
   | "angle"
   | "distance"
   | "area"
-  | "reflect";
+  | "slope"
+  | "reflect"
+  | "reflectPoint"
+  | "translateVector";
 
 export interface GeometryToolGlyphProps {
   active?: boolean;
@@ -42,6 +50,8 @@ export interface GeometryToolModule {
   steps: number;
   /** Canvas cursor hint */
   cursor: "default" | "crosshair" | "pointer";
+  /** Whether the tool works best on curves/functions (e.g., roots, extremum, tangent) */
+  targetKind?: "canvas" | "curve" | "object";
   /** Bespoke 20x20 geometric SVG glyph */
   Glyph: React.FC<GeometryToolGlyphProps>;
 }

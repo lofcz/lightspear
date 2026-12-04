@@ -1,79 +1,108 @@
-import type React from "react";
+import React from "react";
 import { EuclidianMode } from "../../engine/types";
 import type { GeometryToolGlyphProps, GeometryToolModule } from "./types";
 
-const COMPASS_ACCENT = "#0d9488";
+const ACCENT = "#0d9488";
+const SLATE_INK = "#334155";
 
-const CompassGlyph: React.FC<GeometryToolGlyphProps> = ({
-  active = false,
-  size = 20,
-}) => {
-  const ink = active ? "#1d4ed8" : "#334155";
+const CompassGlyph: React.FC<GeometryToolGlyphProps> = React.memo(
+  ({ active = false, size = 20 }: GeometryToolGlyphProps) => {
+    const strokeColor = active ? ACCENT : SLATE_INK;
 
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden="true"
-    >
-      {/* Transferred circle arc */}
-      <path
-        d="M 15.8 10.4 A 7.5 7.5 0 0 1 3.48 16.15"
-        stroke={ink}
-        strokeWidth={1.75}
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 20 20"
+        fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
-      />
-
-      {/* Subtle drafting compass head & legs spanning center to arc */}
-      <g
-        stroke={ink}
-        strokeWidth={1.6}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeOpacity={active ? 0.9 : 0.82}
+        aria-hidden="true"
       >
-        <line x1={12.05} y1={1.8} x2={12.05} y2={2.4} />
-        <circle cx={12.05} cy={3.65} r={1.25} />
-        <path d="M 11.45 4.8 L 9.55 8.15" />
-        <path d="M 12.65 4.8 L 14.55 8.15" />
-      </g>
+        {/* Subtle Mafs sector wash when active */}
+        <path
+          d="M 6.6 13.4 L 3.04 3.63 A 10.4 10.4 0 0 1 16.37 16.96 Z"
+          fill={ACCENT}
+          fillOpacity={active ? 0.08 : 0}
+        />
 
-      {/* Dashed radius segment from center dot to circle arc */}
-      <line
-        x1={11.0}
-        y1={10.4}
-        x2={13.3}
-        y2={10.4}
-        stroke={COMPASS_ACCENT}
-        strokeWidth={1.5}
-        strokeLinecap="round"
-        strokeDasharray="0.2 2.1"
-      />
+        {/* Sweeping geometric circle arc centered at (6.6, 13.4), r = 10.4 */}
+        <path
+          d="M 3.04 3.63 A 10.4 10.4 0 0 1 16.37 16.96"
+          stroke={strokeColor}
+          strokeWidth={1.7}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
 
-      {/* Interactive center point with Mafs-style halo & arc handle */}
-      <circle
-        cx={8.3}
-        cy={10.4}
-        r={3.1}
-        fill={COMPASS_ACCENT}
-        fillOpacity={active ? 0.22 : 0.14}
-      />
-      <circle cx={8.3} cy={10.4} r={1.65} fill={COMPASS_ACCENT} />
-      <circle cx={15.8} cy={10.4} r={1.4} fill={COMPASS_ACCENT} />
-    </svg>
-  );
-};
+        {/* Dashed teal radius segment evoking geometric radius transfer */}
+        <line
+          x1={6.6}
+          y1={13.4}
+          x2={13.95}
+          y2={6.05}
+          stroke={ACCENT}
+          strokeWidth={1.6}
+          strokeLinecap="round"
+          strokeDasharray="0.5 2.45"
+          strokeDashoffset={2.43}
+        />
+
+        {/* Soft Mafs halos behind pivot center and circumference handle */}
+        <circle
+          cx={6.6}
+          cy={13.4}
+          r={3.2}
+          fill={ACCENT}
+          fillOpacity={active ? 0.24 : 0.16}
+        />
+        <circle
+          cx={13.95}
+          cy={6.05}
+          r={3}
+          fill={ACCENT}
+          fillOpacity={active ? 0.22 : 0.14}
+        />
+
+        {/* Pivot center dot with crisp white knockout */}
+        <circle
+          cx={6.6}
+          cy={13.4}
+          r={1.75}
+          fill={ACCENT}
+          stroke="#ffffff"
+          strokeWidth={1.2}
+          paintOrder="stroke"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+
+        {/* Circumference handle dot with crisp white knockout */}
+        <circle
+          cx={13.95}
+          cy={6.05}
+          r={1.75}
+          fill={ACCENT}
+          stroke="#ffffff"
+          strokeWidth={1.2}
+          paintOrder="stroke"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  },
+);
+CompassGlyph.displayName = "CompassGlyph";
 
 export const compassTool: GeometryToolModule = {
   id: "compass",
   i18nKey: "compass",
   mode: EuclidianMode.COMPASSES,
   group: "circles",
-  accent: COMPASS_ACCENT,
+  accent: ACCENT,
   steps: 3,
   cursor: "crosshair",
+  targetKind: "object",
   Glyph: CompassGlyph,
 };

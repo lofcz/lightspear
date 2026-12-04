@@ -1,4 +1,18 @@
 import type { GgbApi } from "../engine/types";
+import {
+  casDifferentiate,
+  casEvaluate,
+  casExpand,
+  casFactor,
+  casSimplify,
+  casSolve,
+  formatCasLatexForDisplay,
+  getComputeEngine,
+  normalizeCasLatexForGeoGebra,
+  parseCasCall,
+  type CasSolveResult,
+  type ParsedCasCall,
+} from "../cas/cortexCas";
 import type {
   LightspearAgentCommand,
   LightspearAxesVisible,
@@ -9,18 +23,34 @@ import type {
   LightspearCommandResult,
   LightspearCommandType,
   LightspearController,
+  LightspearGeometryArg,
+  LightspearGeometryConstructKind,
+  LightspearGeometryMeasureKind,
+  LightspearManifest,
   LightspearObjectPatch,
   LightspearSceneObject,
   LightspearSceneSnapshot,
+  LightspearSceneSummary,
+  LightspearSceneSummaryObject,
   LightspearSliderInfo,
   LightspearViewBounds,
 } from "./types";
+
+export { getComputeEngine };
+
+const BRIDGE_VERSION = "0.1.0";
 
 const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
     type: "scene.get",
     domain: "scene",
-    description: "Returns a compact JSON snapshot of all math objects, view mode, and slider bounds.",
+    description: "Returns a full JSON snapshot of all math objects, view mode, bounds, and slider metadata.",
+    mutates: false,
+  },
+  {
+    type: "scene.summary",
+    domain: "scene",
+    description: "Returns a token-efficient compact overview of the scene optimized for LLM context windows.",
     mutates: false,
   },
   {
@@ -28,6 +58,20 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     domain: "scene",
     description: "Clears all objects and starts a fresh empty construction.",
     mutates: true,
+  },
+  {
+    type: "objects.get",
+    domain: "objects",
+    description: "Returns full metadata for a single math object by label.",
+    mutates: false,
+    payloadExample: { name: "f" },
+  },
+  {
+    type: "objects.list",
+    domain: "objects",
+    description: "Returns all math objects, optionally filtered by type, visibility, or independence.",
+    mutates: false,
+    payloadExample: { type: "point", visible: true },
   },
   {
     type: "objects.eval",
@@ -39,7 +83,8 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
     type: "objects.evalLatex",
     domain: "objects",
-    description: "Evaluates a LaTeX math expression using the engine's native TeXFormula/TeXAtomSerializer parser.",
+    description:
+      "Evaluates a LaTeX math expression using the engine's native TeXFormula/TeXAtomSerializer parser. Supports optional targetName for clean in-place redefinition.",
     mutates: true,
     payloadExample: { latex: "f(x) = \\frac{1}{2}x^{2} + \\sin\\left(x\\right)" },
   },
@@ -70,6 +115,22 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     description: "Renames an existing object.",
     mutates: true,
     payloadExample: { oldName: "A", newName: "P" },
+  },
+  {
+    type: "geometry.construct",
+    domain: "geometry",
+    description:
+      "Constructs a typed geometric object (point, segment, line, ray, vector, midpoint, perpendicular, parallel, bisector, angleBisector, tangent, circle, circumcircle, polygon, regularPolygon, intersect, reflect, translate, rotate, extremum, roots) with optional name and styling.",
+    mutates: true,
+    payloadExample: { kind: "circle", args: ["A", 3], name: "c", color: "#2563eb" },
+  },
+  {
+    type: "geometry.measure",
+    domain: "geometry",
+    description:
+      "Measures distance, angle, area, or slope between target objects. Set keepObject: false to measure without leaving a scene object behind.",
+    mutates: true,
+    payloadExample: { kind: "distance", targets: ["A", "B"], keepObject: false },
   },
   {
     type: "sliders.create",
@@ -108,9 +169,26 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
     type: "view.setBounds",
     domain: "view",
-    description: "Sets the visible 2D coordinate window [xmin, xmax] x [ymin, ymax].",
+    description:
+      "Sets the visible 2D coordinate window [xmin, xmax] x [ymin, ymax], locking 1:1 equal aspect ratio by default unless lockAspect is false.",
     mutates: true,
     payloadExample: { xmin: -10, xmax: 10, ymin: -6, ymax: 6 },
+  },
+  {
+    type: "view.zoom",
+    domain: "view",
+    description:
+      "Zooms the viewport deterministically around an optional center point (factor > 1 zooms in, 0 < factor < 1 zooms out) while preserving 1:1 aspect ratio.",
+    mutates: true,
+    payloadExample: { factor: 2, centerX: 0, centerY: 0 },
+  },
+  {
+    type: "view.fitObjects",
+    domain: "view",
+    description:
+      "Fits the viewport cleanly around visible points (or sampled functions when no points exist) with padding and 1:1 aspect ratio.",
+    mutates: true,
+    payloadExample: { padding: 0.15 },
   },
   {
     type: "view.setAxes",
@@ -129,7 +207,7 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
     type: "view.reset",
     domain: "view",
-    description: "Resets the coordinate window to the default viewport.",
+    description: "Resets the coordinate window to the default viewport with 1:1 aspect ratio.",
     mutates: true,
   },
   {
@@ -175,6 +253,56 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     description: "Replaces the construction from a base64-encoded .ggb archive.",
     mutates: true,
   },
+  {
+    type: "io.exportSvg",
+    domain: "io",
+    description: "Exports the live viewport as a vector SVG string.",
+    mutates: false,
+  },
+  {
+    type: "cas.simplify",
+    domain: "cas",
+    description: "Symbolically simplifies a LaTeX or ASCII math expression via Cortex Compute Engine.",
+    mutates: false,
+    payloadExample: { latex: "\\frac{x^2 - 1}{x - 1}" },
+  },
+  {
+    type: "cas.expand",
+    domain: "cas",
+    description: "Symbolically expands products and powers in a math expression via Cortex Compute Engine.",
+    mutates: false,
+    payloadExample: { latex: "(x + 1)^3" },
+  },
+  {
+    type: "cas.factor",
+    domain: "cas",
+    description: "Symbolically factors a polynomial or algebraic expression via Cortex Compute Engine.",
+    mutates: false,
+    payloadExample: { latex: "x^2 - 9" },
+  },
+  {
+    type: "cas.solve",
+    domain: "cas",
+    description:
+      "Symbolically solves an equation for a given or auto-detected variable. Set plotSolutions: true to also plot real numeric roots as points (root, 0) on the canvas.",
+    mutates: true,
+    payloadExample: { latex: "x^2 - 5x + 6 = 0", plotSolutions: true },
+  },
+  {
+    type: "cas.differentiate",
+    domain: "cas",
+    description:
+      "Computes the n-th symbolic derivative with respect to a given or auto-detected variable. Set plot: true to evaluate and plot the derivative on the canvas.",
+    mutates: true,
+    payloadExample: { latex: "x^3 \\sin(x)", variable: "x", order: 1, plot: true },
+  },
+  {
+    type: "cas.evaluate",
+    domain: "cas",
+    description: "Evaluates a math expression symbolically and numerically via Cortex Compute Engine.",
+    mutates: false,
+    payloadExample: { latex: "\\sin(\\pi/6) + 2^3" },
+  },
 ];
 
 const COMMAND_MAP = new Map<string, LightspearCommandDescriptor>(
@@ -193,6 +321,53 @@ function parseHexColor(color: string): [number, number, number] | null {
 }
 
 const DEFAULT_BOUNDS: LightspearViewBounds = { xmin: -10, xmax: 10, ymin: -6, ymax: 6 };
+const DEFAULT_CANVAS_WIDTH = 16;
+const DEFAULT_CANVAS_HEIGHT = 10;
+
+function enforceEqualAspect(
+  bounds: LightspearViewBounds,
+  canvasWidth: number,
+  canvasHeight: number,
+): LightspearViewBounds {
+  const worldW = bounds.xmax - bounds.xmin;
+  const worldH = bounds.ymax - bounds.ymin;
+  if (!Number.isFinite(worldW) || !Number.isFinite(worldH) || worldW <= 0 || worldH <= 0) {
+    return { ...bounds };
+  }
+
+  const aspect =
+    Number.isFinite(canvasWidth) &&
+    Number.isFinite(canvasHeight) &&
+    canvasWidth > 0 &&
+    canvasHeight > 0
+      ? canvasWidth / canvasHeight
+      : DEFAULT_CANVAS_WIDTH / DEFAULT_CANVAS_HEIGHT;
+
+  const currentAspect = worldW / worldH;
+  if (Math.abs(currentAspect - aspect) < 1e-9) {
+    return { ...bounds };
+  }
+
+  if (currentAspect < aspect) {
+    const newWorldW = worldH * aspect;
+    const cx = (bounds.xmin + bounds.xmax) / 2;
+    return {
+      xmin: cx - newWorldW / 2,
+      xmax: cx + newWorldW / 2,
+      ymin: bounds.ymin,
+      ymax: bounds.ymax,
+    };
+  }
+
+  const newWorldH = worldW / aspect;
+  const cy = (bounds.ymin + bounds.ymax) / 2;
+  return {
+    xmin: bounds.xmin,
+    xmax: bounds.xmax,
+    ymin: cy - newWorldH / 2,
+    ymax: cy + newWorldH / 2,
+  };
+}
 
 const SUPERSCRIPT_MAP: Record<string, string> = {
   "⁰": "0",
@@ -290,19 +465,28 @@ function patchSliderXml(
 function parseEuclidianViewFromXml(xml: string): {
   bounds: LightspearViewBounds;
   axesVisible: LightspearAxesVisible;
+  canvasSize: { width: number; height: number };
 } {
   let bounds: LightspearViewBounds = { ...DEFAULT_BOUNDS };
+  let canvasSize = { width: DEFAULT_CANVAS_WIDTH, height: DEFAULT_CANVAS_HEIGHT };
   let axesX: boolean | undefined;
   let axesY: boolean | undefined;
 
   const evMatch = xml.match(/<euclidianView\b[^>]*>([\s\S]*?)<\/euclidianView>/);
   if (!evMatch) {
-    return { bounds, axesVisible: { x: true, y: true } };
+    return { bounds, axesVisible: { x: true, y: true }, canvasSize };
   }
   const evBody = evMatch[1];
 
   const sizeMatch = evBody.match(/<size\b([^>]*)\/?>/);
   const coordMatch = evBody.match(/<coordSystem\b([^>]*)\/?>/);
+  if (sizeMatch) {
+    const width = Number(getXmlAttr(sizeMatch[1], "width"));
+    const height = Number(getXmlAttr(sizeMatch[1], "height"));
+    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+      canvasSize = { width, height };
+    }
+  }
   if (sizeMatch && coordMatch) {
     const width = Number(getXmlAttr(sizeMatch[1], "width"));
     const height = Number(getXmlAttr(sizeMatch[1], "height"));
@@ -314,7 +498,9 @@ function parseEuclidianViewFromXml(xml: string): {
 
     if (
       Number.isFinite(width) &&
+      width > 0 &&
       Number.isFinite(height) &&
+      height > 0 &&
       Number.isFinite(xZero) &&
       Number.isFinite(yZero) &&
       Number.isFinite(scale) &&
@@ -355,18 +541,213 @@ function parseEuclidianViewFromXml(xml: string): {
       x: axesX ?? fallbackAxes,
       y: axesY ?? fallbackAxes,
     },
+    canvasSize,
   };
 }
 
 function readEuclidianViewState(api: GgbApi): {
   bounds: LightspearViewBounds;
   axesVisible: LightspearAxesVisible;
+  canvasSize: { width: number; height: number };
 } {
   try {
     return parseEuclidianViewFromXml(api.getXML() || "");
   } catch {
-    return { bounds: { ...DEFAULT_BOUNDS }, axesVisible: { x: true, y: true } };
+    return {
+      bounds: { ...DEFAULT_BOUNDS },
+      axesVisible: { x: true, y: true },
+      canvasSize: { width: DEFAULT_CANVAS_WIDTH, height: DEFAULT_CANVAS_HEIGHT },
+    };
   }
+}
+
+const VALID_GEOMETRY_CONSTRUCT_KINDS = new Set<LightspearGeometryConstructKind>([
+  "point",
+  "segment",
+  "line",
+  "ray",
+  "vector",
+  "midpoint",
+  "perpendicular",
+  "parallel",
+  "bisector",
+  "angleBisector",
+  "tangent",
+  "circle",
+  "circumcircle",
+  "polygon",
+  "regularPolygon",
+  "intersect",
+  "reflect",
+  "translate",
+  "rotate",
+  "extremum",
+  "roots",
+]);
+
+const MEASURE_COMMAND_MAP: Record<LightspearGeometryMeasureKind, string> = {
+  distance: "Distance",
+  angle: "Angle",
+  area: "Area",
+  slope: "Slope",
+};
+
+function formatGeometryArg(arg: unknown): string | null {
+  if (typeof arg === "number") {
+    return Number.isFinite(arg) ? String(arg) : null;
+  }
+  if (typeof arg === "string") {
+    const trimmed = arg.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (Array.isArray(arg) && arg.length === 2) {
+    const [x, y] = arg;
+    if (typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)) {
+      return `(${x}, ${y})`;
+    }
+    return null;
+  }
+  if (typeof arg === "object" && arg !== null && "x" in arg && "y" in arg) {
+    const x = (arg as { x: unknown }).x;
+    const y = (arg as { y: unknown }).y;
+    if (typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)) {
+      return `(${x}, ${y})`;
+    }
+    return null;
+  }
+  return null;
+}
+
+function buildGeometryConstructCommand(
+  kind: LightspearGeometryConstructKind,
+  rawArgs: LightspearGeometryArg[],
+  name?: string,
+): { ok: true; command: string } | { ok: false; message: string } {
+  if (!Array.isArray(rawArgs) || rawArgs.length === 0) {
+    return { ok: false, message: `geometry.construct '${kind}' requires non-empty 'args'` };
+  }
+
+  const formatted: string[] = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const f = formatGeometryArg(rawArgs[i]);
+    if (f === null) {
+      return {
+        ok: false,
+        message: `Invalid geometry argument at index ${i} for '${kind}'`,
+      };
+    }
+    formatted.push(f);
+  }
+
+  let expr: string;
+  switch (kind) {
+    case "point": {
+      if (
+        rawArgs.length === 2 &&
+        typeof rawArgs[0] === "number" &&
+        typeof rawArgs[1] === "number"
+      ) {
+        expr = `(${rawArgs[0]}, ${rawArgs[1]})`;
+      } else if (
+        rawArgs.length === 1 &&
+        (Array.isArray(rawArgs[0]) || (typeof rawArgs[0] === "object" && rawArgs[0] !== null))
+      ) {
+        expr = formatted[0];
+      } else {
+        expr = `Point(${formatted.join(", ")})`;
+      }
+      break;
+    }
+    case "segment":
+      if (formatted.length < 2) return { ok: false, message: "'segment' requires 2 arguments" };
+      expr = `Segment(${formatted.join(", ")})`;
+      break;
+    case "line":
+      if (formatted.length < 2) return { ok: false, message: "'line' requires 2 arguments" };
+      expr = `Line(${formatted.join(", ")})`;
+      break;
+    case "ray":
+      if (formatted.length < 2) return { ok: false, message: "'ray' requires 2 arguments" };
+      expr = `Ray(${formatted.join(", ")})`;
+      break;
+    case "vector":
+      expr = `Vector(${formatted.join(", ")})`;
+      break;
+    case "midpoint":
+      expr = `Midpoint(${formatted.join(", ")})`;
+      break;
+    case "perpendicular":
+      if (formatted.length < 2) return { ok: false, message: "'perpendicular' requires 2 arguments" };
+      expr = `PerpendicularLine(${formatted.join(", ")})`;
+      break;
+    case "parallel":
+      if (formatted.length < 2) return { ok: false, message: "'parallel' requires 2 arguments (point, line)" };
+      expr = `Line(${formatted.join(", ")})`;
+      break;
+    case "bisector":
+      expr = `PerpendicularBisector(${formatted.join(", ")})`;
+      break;
+    case "angleBisector":
+      if (formatted.length < 2) return { ok: false, message: "'angleBisector' requires 2 or 3 arguments" };
+      expr = `AngleBisector(${formatted.join(", ")})`;
+      break;
+    case "tangent":
+      if (formatted.length < 2) return { ok: false, message: "'tangent' requires 2 arguments" };
+      expr = `Tangent(${formatted.join(", ")})`;
+      break;
+    case "circle":
+      if (formatted.length < 2) return { ok: false, message: "'circle' requires at least 2 arguments" };
+      expr = `Circle(${formatted.join(", ")})`;
+      break;
+    case "circumcircle":
+      if (formatted.length !== 3) return { ok: false, message: "'circumcircle' requires exactly 3 point arguments" };
+      expr = `Circle(${formatted.join(", ")})`;
+      break;
+    case "polygon":
+      if (formatted.length < 3 && formatted.length !== 1) {
+        return { ok: false, message: "'polygon' requires at least 3 vertices (or 1 list)" };
+      }
+      expr = `Polygon(${formatted.join(", ")})`;
+      break;
+    case "regularPolygon":
+      if (formatted.length !== 3) {
+        return { ok: false, message: "'regularPolygon' requires 3 arguments (pointA, pointB, vertexCount)" };
+      }
+      expr = `Polygon(${formatted.join(", ")})`;
+      break;
+    case "intersect":
+      if (formatted.length < 2) return { ok: false, message: "'intersect' requires at least 2 arguments" };
+      expr = `Intersect(${formatted.join(", ")})`;
+      break;
+    case "reflect":
+      if (formatted.length < 2) return { ok: false, message: "'reflect' requires 2 arguments (object, mirror)" };
+      expr = `Reflect(${formatted.join(", ")})`;
+      break;
+    case "translate":
+      if (formatted.length < 2) return { ok: false, message: "'translate' requires 2 arguments (object, vector)" };
+      expr = `Translate(${formatted.join(", ")})`;
+      break;
+    case "rotate":
+      if (formatted.length < 2) return { ok: false, message: "'rotate' requires 2 or 3 arguments (object, angle[, center])" };
+      expr = `Rotate(${formatted.join(", ")})`;
+      break;
+    case "extremum":
+      expr = `Extremum(${formatted.join(", ")})`;
+      break;
+    case "roots":
+      expr = formatted.length === 3 ? `Roots(${formatted.join(", ")})` : `Root(${formatted.join(", ")})`;
+      break;
+  }
+
+  if (name !== undefined) {
+    const trimmedName = name.trim();
+    if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(trimmedName)) {
+      return { ok: false, message: `Invalid object name '${name}'` };
+    }
+    return { ok: true, command: `${trimmedName} = ${expr}` };
+  }
+
+  return { ok: true, command: expr };
 }
 
 function convertCommandBrackets(expr: string): string {
@@ -419,8 +800,13 @@ function extractLhsLabel(expr: string): string | null {
   return match[1].replace(/^([a-zA-Z]+)_\{([a-zA-Z0-9]+)\}$/, "$1_$2");
 }
 
-function shouldStoreSymbolicLatex(api: GgbApi, label: string): boolean {
+function shouldStoreSymbolicLatex(
+  api: GgbApi,
+  label: string,
+  casResultMap?: Map<string, string>,
+): boolean {
   if (!api.exists(label)) return false;
+  if (casResultMap?.has(label)) return true;
   const type = api.getObjectType(label);
   const independent = api.isIndependent(label);
   if (independent && (type === "numeric" || type === "point" || type === "angle")) {
@@ -436,6 +822,28 @@ function renameSymbolicLatexKey(map: Map<string, string>, oldName: string, newNa
   const prefixRe = new RegExp(`^${escapeRegex(oldName)}(?=\\s*(?:\\(|[:=]|$))`);
   const updated = prefixRe.test(prev) ? prev.replace(prefixRe, newName) : prev;
   map.set(newName, updated);
+}
+
+function renameCasResultKey(map: Map<string, string>, oldName: string, newName: string) {
+  const prev = map.get(oldName);
+  if (prev === undefined) return;
+  map.delete(oldName);
+  map.set(newName, prev);
+}
+
+function formatCasSolvePill(res: CasSolveResult): string {
+  if (res.solutions.length === 0) {
+    return "∅";
+  }
+  const symList = res.solutions.map(formatCasLatexForDisplay);
+  const numList = res.numericSolutions.map(formatCompactNumber);
+  const hasDistinctNumericApprox =
+    numList.length > 0 &&
+    (numList.length !== symList.length || numList.some((numStr, i) => numStr !== symList[i]));
+  if (hasDistinctNumericApprox) {
+    return `{${symList.join(", ")}} (≈ ${numList.join(", ")})`;
+  }
+  return `{${symList.join(", ")}}`;
 }
 
 function buildExpressionInput(params: {
@@ -532,21 +940,29 @@ function buildEvaluatedValue(params: {
 function inspectObject(
   api: GgbApi,
   name: string,
-  symbolicLatexMap?: Map<string, string>,
+  symbolicLatexMap: Map<string, string>,
+  casResultMap: Map<string, string>,
+  getSliderInfo: (objName: string, objType: string) => LightspearSliderInfo | undefined,
 ): LightspearSceneObject {
   const type = api.getObjectType(name) || "unknown";
-  const xml = api.getXML(name) || "";
   const isPoint = type === "point";
   const isNumeric = type === "numeric" || type === "angle";
   const rawVal = isNumeric ? api.getValue(name) : undefined;
   const value = rawVal !== undefined && Number.isFinite(rawVal) ? rawVal : undefined;
   const coords = isPoint ? { x: api.getXcoord(name), y: api.getYcoord(name) } : undefined;
-  const slider = type === "numeric" ? parseSliderFromXml(xml) : undefined;
+  const casResult = casResultMap.get(name);
+  const slider = isNumeric && casResult === undefined ? getSliderInfo(name, type) : undefined;
   const definition = api.getDefinitionString(name, false) || "";
   const command = api.getCommandString(name, false) || "";
   const valueString = api.getValueString(name, false) || "";
-  const independent = api.isIndependent(name);
+  const independent = casResult !== undefined ? false : api.isIndependent(name);
   const defined = api.isDefined(name);
+  let fixed = false;
+  try {
+    fixed = Boolean(api.isFixed?.(name));
+  } catch {
+    fixed = false;
+  }
   const caption = api.getCaption(name, false) || "";
   const lineStyle = api.getLineStyle(name) ?? 0;
 
@@ -561,17 +977,19 @@ function inspectObject(
     coords,
   });
 
-  const evaluatedValue = buildEvaluatedValue({
-    type,
-    definition,
-    command,
-    independent,
-    defined,
-    value,
-    coords,
-  });
+  const evaluatedValue =
+    casResult ??
+    buildEvaluatedValue({
+      type,
+      definition,
+      command,
+      independent,
+      defined,
+      value,
+      coords,
+    });
 
-  const symbolicLatex = symbolicLatexMap?.get(name);
+  const symbolicLatex = symbolicLatexMap.get(name);
 
   return {
     name,
@@ -594,6 +1012,7 @@ function inspectObject(
     pointSize: api.getPointSize(name) || 4,
     independent,
     defined,
+    fixed,
     slider,
   };
 }
@@ -632,6 +1051,119 @@ export function createAgenticBridge(
   let queue: Promise<unknown> = Promise.resolve();
   const listeners = new Set<(event: LightspearBridgeEvent) => void>();
   const symbolicLatexMap = new Map<string, string>();
+  const casResultMap = new Map<string, string>();
+  const sliderMetaCache = new Map<string, LightspearSliderInfo | null>();
+
+  interface HistoryEntry {
+    xml: string;
+    symbolicLatex: Map<string, string>;
+    casResults: Map<string, string>;
+  }
+  const MAX_HISTORY_ENTRIES = 50;
+  const undoStack: HistoryEntry[] = [];
+  const redoStack: HistoryEntry[] = [];
+
+  function captureHistoryEntry(
+    xmlOverride?: string,
+    symbolicOverride?: Map<string, string>,
+    casOverride?: Map<string, string>,
+  ): HistoryEntry {
+    return {
+      xml: xmlOverride ?? api.getXML(),
+      symbolicLatex: new Map(symbolicOverride ?? symbolicLatexMap),
+      casResults: new Map(casOverride ?? casResultMap),
+    };
+  }
+
+  function pushUndoEntry(entry: HistoryEntry): void {
+    const top = undoStack[undoStack.length - 1];
+    if (top && top.xml === entry.xml) {
+      redoStack.length = 0;
+      return;
+    }
+    undoStack.push(entry);
+    if (undoStack.length > MAX_HISTORY_ENTRIES) {
+      undoStack.shift();
+    }
+    redoStack.length = 0;
+  }
+
+  function restoreCasResultMap(saved: Map<string, string>) {
+    casResultMap.clear();
+    for (const [k, v] of saved) {
+      casResultMap.set(k, v);
+    }
+  }
+
+  function applyHistoryEntry(entry: HistoryEntry): void {
+    const prevSuppress = suppressNativeEvents;
+    suppressNativeEvents = true;
+    try {
+      api.setXML(entry.xml);
+      restoreSymbolicLatexMap(entry.symbolicLatex);
+      restoreCasResultMap(entry.casResults);
+      sliderMetaCache.clear();
+    } finally {
+      suppressNativeEvents = prevSuppress;
+    }
+  }
+
+  function getSliderInfoCached(name: string, objType: string): LightspearSliderInfo | undefined {
+    if (objType !== "numeric" && objType !== "angle") return undefined;
+    if (sliderMetaCache.has(name)) {
+      const cached = sliderMetaCache.get(name);
+      return cached ? { ...cached } : undefined;
+    }
+    const xml = api.getXML(name) || "";
+    const parsed = parseSliderFromXml(xml);
+    sliderMetaCache.set(name, parsed ?? null);
+    return parsed ? { ...parsed } : undefined;
+  }
+
+  function inspectObjectFast(name: string): LightspearSceneObject | null {
+    if (destroyed || !name || !api.exists(name)) return null;
+    return inspectObject(api, name, symbolicLatexMap, casResultMap, getSliderInfoCached);
+  }
+
+  function inspectObjectsFast(names?: string[]): LightspearSceneObject[] {
+    if (destroyed) return [];
+    const targetNames = names ?? (api.getAllObjectNames() ?? []);
+    const result: LightspearSceneObject[] = [];
+    for (const name of targetNames) {
+      if (name && api.exists(name)) {
+        result.push(inspectObject(api, name, symbolicLatexMap, casResultMap, getSliderInfoCached));
+      }
+    }
+    return result;
+  }
+
+  function setNumericValueFast(name: string, value: number): boolean {
+    if (destroyed || !name || !Number.isFinite(value)) return false;
+    if (!api.exists(name)) return false;
+    const prevSuppress = suppressNativeEvents;
+    suppressNativeEvents = true;
+    try {
+      api.setValue(name, value);
+      if (!shouldStoreSymbolicLatex(api, name, casResultMap)) {
+        symbolicLatexMap.delete(name);
+      }
+      sceneVersion++;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      suppressNativeEvents = prevSuppress;
+    }
+  }
+
+  function commitUndoPoint(): void {
+    if (destroyed) return;
+    try {
+      api.setUndoPoint();
+    } catch {
+      // Best-effort undo checkpoint
+    }
+  }
 
   function restoreSymbolicLatexMap(saved: Map<string, string>) {
     symbolicLatexMap.clear();
@@ -641,11 +1173,168 @@ export function createAgenticBridge(
   }
 
   function recordSymbolicExpression(label: string, rawExpression: string) {
-    if (shouldStoreSymbolicLatex(api, label)) {
+    if (shouldStoreSymbolicLatex(api, label, casResultMap)) {
       symbolicLatexMap.set(label, rawExpression.trim());
     } else {
       symbolicLatexMap.delete(label);
     }
+  }
+
+  function getDefinitionSignature(name: string): string {
+    return `${api.getDefinitionString(name, false) || ""}\0${api.getCommandString(name, false) || ""}`;
+  }
+
+  function cleanupReplacedTarget(
+    targetName: string,
+    beforeTargetDef: string | undefined,
+    resultLabels: string[],
+  ) {
+    if (
+      beforeTargetDef === undefined ||
+      !api.exists(targetName) ||
+      resultLabels.includes(targetName)
+    ) {
+      return;
+    }
+    const afterTargetDef = getDefinitionSignature(targetName);
+    if (afterTargetDef !== beforeTargetDef) {
+      return;
+    }
+    const postEvalXml = api.getXML();
+    api.deleteObject(targetName);
+    // If deleting targetName cascaded into deleting a newly created dependent object, restore cleanly
+    if (resultLabels.length > 0 && resultLabels.some((l) => !api.exists(l))) {
+      api.setXML(postEvalXml);
+      return;
+    }
+    symbolicLatexMap.delete(targetName);
+    casResultMap.delete(targetName);
+    sliderMetaCache.delete(targetName);
+  }
+
+  function evalLatexAndCollectLabels(
+    latexExpr: string,
+    mode = 0,
+  ): { ok: boolean; labels: string[]; errorMessage?: string } {
+    const beforeNamesList = api.getAllObjectNames() ?? [];
+    const beforeNames = new Set(beforeNamesList);
+    const beforeDefs = new Map<string, string>();
+    for (const n of beforeNamesList) {
+      beforeDefs.set(n, getDefinitionSignature(n));
+    }
+    const beforeXml = api.getXML();
+    try {
+      api.evalLaTeX(latexExpr, mode);
+    } catch (err) {
+      return {
+        ok: false,
+        labels: [],
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const afterXml = api.getXML();
+    const afterNames = api.getAllObjectNames() ?? [];
+    const addedLabels = afterNames.filter((n) => !beforeNames.has(n));
+    if (addedLabels.length > 0) {
+      return { ok: true, labels: addedLabels };
+    }
+    if (afterXml === beforeXml) {
+      return { ok: false, labels: [] };
+    }
+    const lhsLabel = extractLhsLabel(latexExpr);
+    if (lhsLabel && api.exists(lhsLabel)) {
+      return { ok: true, labels: [lhsLabel] };
+    }
+    const changedDefs = afterNames.filter((n) => {
+      const prev = beforeDefs.get(n);
+      if (prev === undefined) return false;
+      return getDefinitionSignature(n) !== prev;
+    });
+    return { ok: true, labels: changedDefs };
+  }
+
+  async function evaluateParsedCasCall(
+    rawInput: string,
+    parsed: ParsedCasCall,
+    targetName?: string,
+  ): Promise<{ ok: true; labels: string[] } | { ok: false; message: string }> {
+    const trimmedInput = rawInput.trim();
+    if (parsed.op === "solve") {
+      const solved = await casSolve(parsed.arg, parsed.variable);
+      const pill = formatCasSolvePill(solved);
+      const listExpr =
+        solved.numericSolutions.length > 0
+          ? `{${solved.numericSolutions
+              .map((r) => `(${Math.abs(r) < 1e-12 ? 0 : r}, 0)`)
+              .join(", ")}}`
+          : "{}";
+      const reuseTarget =
+        targetName !== undefined &&
+        api.exists(targetName) &&
+        api.getObjectType(targetName) === "list";
+      const ggbCmd = reuseTarget ? `${targetName} = ${listExpr}` : listExpr;
+      const evalRes = evalSingleCommand(api, ggbCmd);
+      if (!evalRes.ok) {
+        return {
+          ok: false,
+          message: `CAS solved equation but GeoGebra could not store result: ${ggbCmd}`,
+        };
+      }
+      const labels =
+        evalRes.labels.length > 0
+          ? evalRes.labels
+          : reuseTarget && targetName
+            ? [targetName]
+            : [];
+      if (labels.length > 0) {
+        casResultMap.set(labels[0], pill);
+        symbolicLatexMap.set(labels[0], trimmedInput);
+      }
+      return { ok: true, labels };
+    }
+
+    let resultLatex: string;
+    if (parsed.op === "factor") {
+      resultLatex = (await casFactor(parsed.arg)).latex;
+    } else if (parsed.op === "expand") {
+      resultLatex = (await casExpand(parsed.arg)).latex;
+    } else {
+      resultLatex = (await casSimplify(parsed.arg)).latex;
+    }
+
+    const displayPill = formatCasLatexForDisplay(resultLatex);
+    const ggbLatex = normalizeCasLatexForGeoGebra(resultLatex);
+    let evalOut = evalLatexAndCollectLabels(ggbLatex, 0);
+
+    // Fallback: if the symbolic result cannot be plotted directly in 2D (e.g. multivariate polynomial),
+    // store a clean empty list object so the expression row still displays the exact CAS result pill.
+    if (!evalOut.ok || evalOut.labels.length === 0) {
+      const reuseList =
+        targetName !== undefined &&
+        api.exists(targetName) &&
+        api.getObjectType(targetName) === "list";
+      const fallbackCmd = reuseList ? `${targetName} = {}` : "{}";
+      const fallbackRes = evalSingleCommand(api, fallbackCmd);
+      if (!fallbackRes.ok) {
+        return {
+          ok: false,
+          message: `CAS evaluated '${trimmedInput}' to '${displayPill}', but engine could not store object`,
+        };
+      }
+      const fallbackLabels =
+        fallbackRes.labels.length > 0
+          ? fallbackRes.labels
+          : reuseList && targetName
+            ? [targetName]
+            : [];
+      evalOut = { ok: true, labels: fallbackLabels };
+    }
+
+    if (evalOut.labels.length > 0) {
+      casResultMap.set(evalOut.labels[0], displayPill);
+      symbolicLatexMap.set(evalOut.labels[0], trimmedInput);
+    }
+    return { ok: true, labels: evalOut.labels };
   }
 
   function emit(event: LightspearBridgeEvent) {
@@ -659,8 +1348,7 @@ export function createAgenticBridge(
   }
 
   function snapshot(): LightspearSceneSnapshot {
-    const names = api.getAllObjectNames() ?? [];
-    const objects = names.map((name) => inspectObject(api, name, symbolicLatexMap));
+    const objects = inspectObjectsFast();
     let mode = 0;
     try {
       mode = api.getMode();
@@ -685,9 +1373,48 @@ export function createAgenticBridge(
     };
   }
 
+  function buildSummary(): LightspearSceneSummary {
+    const snap = snapshot();
+    const objects: LightspearSceneSummaryObject[] = snap.objects.map((obj) => {
+      const entry: LightspearSceneSummaryObject = {
+        name: obj.name,
+        type: obj.type,
+        expression: obj.expressionInput,
+        visible: obj.visible,
+        color: obj.color,
+      };
+      if (obj.value !== undefined) {
+        entry.value = obj.value;
+      }
+      if (obj.coords !== undefined) {
+        entry.coords = obj.coords;
+      }
+      if (obj.slider !== undefined) {
+        entry.slider = {
+          min: obj.slider.min,
+          max: obj.slider.max,
+          step: obj.slider.step,
+          value: obj.value ?? 0,
+          animating: obj.slider.animating,
+        };
+      }
+      return entry;
+    });
+    return {
+      sceneVersion: snap.sceneVersion,
+      mode: snap.mode,
+      bounds: snap.bounds,
+      gridVisible: snap.gridVisible,
+      axesVisible: snap.axesVisible,
+      objectCount: objects.length,
+      objects,
+    };
+  }
+
   // Native GeoGebra listeners -> bridge events
   const onAdd = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
+    sliderMetaCache.delete(name);
     sceneVersion++;
     emit({ type: "objectAdded", sceneVersion, objectName: name });
     emit({ type: "sceneChanged", sceneVersion, objectName: name });
@@ -695,13 +1422,15 @@ export function createAgenticBridge(
   const onRemove = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
     symbolicLatexMap.delete(name);
+    casResultMap.delete(name);
+    sliderMetaCache.delete(name);
     sceneVersion++;
     emit({ type: "objectRemoved", sceneVersion, objectName: name });
     emit({ type: "sceneChanged", sceneVersion, objectName: name });
   };
   const onUpdate = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
-    if (!shouldStoreSymbolicLatex(api, name)) {
+    if (!shouldStoreSymbolicLatex(api, name, casResultMap)) {
       symbolicLatexMap.delete(name);
     }
     sceneVersion++;
@@ -710,6 +1439,9 @@ export function createAgenticBridge(
   const onRename = (oldName: string, newName: string) => {
     if (suppressNativeEvents || destroyed) return;
     renameSymbolicLatexKey(symbolicLatexMap, oldName, newName);
+    renameCasResultKey(casResultMap, oldName, newName);
+    sliderMetaCache.delete(oldName);
+    sliderMetaCache.delete(newName);
     sceneVersion++;
     emit({ type: "objectRenamed", sceneVersion, oldName, objectName: newName });
     emit({ type: "sceneChanged", sceneVersion, objectName: newName });
@@ -717,6 +1449,8 @@ export function createAgenticBridge(
   const onClear = () => {
     if (suppressNativeEvents || destroyed) return;
     symbolicLatexMap.clear();
+    casResultMap.clear();
+    sliderMetaCache.clear();
     sceneVersion++;
     emit({ type: "sceneChanged", sceneVersion });
   };
@@ -775,8 +1509,15 @@ export function createAgenticBridge(
 
     const descriptor = COMMAND_MAP.get(command.type)!;
     const payload = (command.payload ?? {}) as Record<string, unknown>;
-    const beforeXml = descriptor.mutates ? api.getXML() : null;
-    const beforeSymbolicLatex = descriptor.mutates ? new Map(symbolicLatexMap) : null;
+    const isHistoryCmd = command.type === "history.undo" || command.type === "history.redo";
+    const mayMutate =
+      descriptor.mutates &&
+      !isHistoryCmd &&
+      !(command.type === "cas.solve" && !payload.plotSolutions) &&
+      !(command.type === "cas.differentiate" && !payload.plot);
+    const beforeXml = mayMutate ? api.getXML() : null;
+    const beforeSymbolicLatex = mayMutate ? new Map(symbolicLatexMap) : null;
+    const beforeCasResults = mayMutate ? new Map(casResultMap) : null;
 
     let result: LightspearCommandResult;
 
@@ -793,23 +1534,33 @@ export function createAgenticBridge(
       suppressNativeEvents = false;
     }
 
-    if (descriptor.mutates && beforeXml !== null) {
+    if (isHistoryCmd) {
+      if (result.ok && result.changed) {
+        sceneVersion++;
+        result.sceneVersion = sceneVersion;
+      }
+    } else if (mayMutate && beforeXml !== null) {
       if (!result.ok || opts.dryRun) {
         suppressNativeEvents = true;
         try {
           api.setXML(beforeXml);
           if (beforeSymbolicLatex) restoreSymbolicLatexMap(beforeSymbolicLatex);
+          if (beforeCasResults) restoreCasResultMap(beforeCasResults);
+          sliderMetaCache.clear();
         } finally {
           suppressNativeEvents = false;
         }
         result.changed = false;
       } else if (result.changed) {
         if (opts.commit) {
-          try {
-            api.setUndoPoint();
-          } catch {
-            // Undo point is best-effort
-          }
+          pushUndoEntry(
+            captureHistoryEntry(
+              beforeXml,
+              beforeSymbolicLatex ?? undefined,
+              beforeCasResults ?? undefined,
+            ),
+          );
+          commitUndoPoint();
         }
         sceneVersion++;
         result.sceneVersion = sceneVersion;
@@ -843,9 +1594,22 @@ export function createAgenticBridge(
           data: snapshot(),
         };
 
+      case "scene.summary":
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data: buildSummary(),
+        };
+
       case "scene.clear":
         api.newConstruction();
+        commitUndoPoint();
         symbolicLatexMap.clear();
+        casResultMap.clear();
+        sliderMetaCache.clear();
         return {
           ok: true,
           commandId: cmd.id,
@@ -854,6 +1618,47 @@ export function createAgenticBridge(
           sceneVersion,
           data: snapshot(),
         };
+
+      case "objects.get": {
+        const name = payload.name;
+        if (typeof name !== "string" || !name.trim()) {
+          return makeError(cmd, "INVALID_PAYLOAD", "objects.get requires non-empty 'name'", "name");
+        }
+        const obj = inspectObjectFast(name);
+        if (!obj) {
+          return makeError(cmd, "NOT_FOUND", `Object '${name}' does not exist`, "name");
+        }
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data: obj,
+        };
+      }
+
+      case "objects.list": {
+        const typeFilter = typeof payload.type === "string" && payload.type.trim() ? payload.type.trim() : undefined;
+        const visibleFilter = typeof payload.visible === "boolean" ? payload.visible : undefined;
+        const independentFilter =
+          typeof payload.independent === "boolean" ? payload.independent : undefined;
+
+        const objects = inspectObjectsFast().filter((obj) => {
+          if (typeFilter !== undefined && obj.type !== typeFilter) return false;
+          if (visibleFilter !== undefined && obj.visible !== visibleFilter) return false;
+          if (independentFilter !== undefined && obj.independent !== independentFilter) return false;
+          return true;
+        });
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data: objects,
+        };
+      }
 
       case "objects.eval": {
         const rawList = Array.isArray(payload.commands)
@@ -870,10 +1675,30 @@ export function createAgenticBridge(
           );
         }
 
+        const targetName =
+          typeof payload.targetName === "string" && payload.targetName.trim()
+            ? payload.targetName.trim()
+            : undefined;
+        const beforeTargetDef =
+          targetName && api.exists(targetName) ? getDefinitionSignature(targetName) : undefined;
+
         const allLabels: string[] = [];
         for (const item of rawList) {
           if (typeof item !== "string" || !item.trim()) {
             return makeError(cmd, "INVALID_COMMAND", "Each command must be a non-empty string");
+          }
+          const casCall = parseCasCall(item);
+          if (casCall) {
+            const casRes = await evaluateParsedCasCall(
+              item,
+              casCall,
+              rawList.length === 1 ? targetName : undefined,
+            );
+            if (!casRes.ok) {
+              return makeError(cmd, "CAS_EVAL_FAILED", casRes.message, "command");
+            }
+            allLabels.push(...casRes.labels);
+            continue;
           }
           const evalRes = evalSingleCommand(api, item);
           if (!evalRes.ok) {
@@ -883,6 +1708,9 @@ export function createAgenticBridge(
               `GeoGebra could not evaluate command: ${item}`,
               "command",
             );
+          }
+          for (const lbl of evalRes.labels) {
+            casResultMap.delete(lbl);
           }
           if (evalRes.labels.length === 1) {
             recordSymbolicExpression(evalRes.labels[0], item);
@@ -895,10 +1723,12 @@ export function createAgenticBridge(
           allLabels.push(...evalRes.labels);
         }
 
+        sliderMetaCache.clear();
         const uniqueLabels = [...new Set(allLabels)];
-        const objects = uniqueLabels
-          .filter((l) => api.exists(l))
-          .map((l) => inspectObject(api, l, symbolicLatexMap));
+        if (targetName) {
+          cleanupReplacedTarget(targetName, beforeTargetDef, uniqueLabels);
+        }
+        const objects = inspectObjectsFast(uniqueLabels);
 
         return {
           ok: true,
@@ -915,17 +1745,52 @@ export function createAgenticBridge(
         if (!latex) {
           return makeError(cmd, "INVALID_PAYLOAD", "objects.evalLatex requires non-empty 'latex'", "latex");
         }
+        const targetName =
+          typeof payload.targetName === "string" && payload.targetName.trim()
+            ? payload.targetName.trim()
+            : undefined;
+
+        const casCall = parseCasCall(latex);
+        if (casCall) {
+          const beforeTargetDef =
+            targetName && api.exists(targetName) ? getDefinitionSignature(targetName) : undefined;
+          const casRes = await evaluateParsedCasCall(latex, casCall, targetName);
+          if (!casRes.ok) {
+            return makeError(cmd, "CAS_EVAL_FAILED", casRes.message, "latex");
+          }
+          sliderMetaCache.clear();
+          const resultLabels = [...new Set(casRes.labels)];
+          if (targetName) {
+            cleanupReplacedTarget(targetName, beforeTargetDef, resultLabels);
+          }
+          const objects = inspectObjectsFast(resultLabels);
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: true,
+            sceneVersion,
+            data: { labels: resultLabels, objects },
+          };
+        }
+
         const beforeNamesList = api.getAllObjectNames() ?? [];
         const beforeNames = new Set(beforeNamesList);
         const beforeDefs = new Map<string, string>();
         for (const n of beforeNamesList) {
-          beforeDefs.set(
-            n,
-            `${api.getDefinitionString(n, false) || ""}\0${api.getCommandString(n, false) || ""}`,
-          );
+          beforeDefs.set(n, getDefinitionSignature(n));
         }
         const beforeXml = api.getXML();
-        api.evalLaTeX(latex, typeof payload.mode === "number" ? payload.mode : 0);
+        try {
+          api.evalLaTeX(latex, typeof payload.mode === "number" ? payload.mode : 0);
+        } catch (err) {
+          return makeError(
+            cmd,
+            "EVAL_LATEX_FAILED",
+            `Engine threw while evaluating LaTeX: ${err instanceof Error ? err.message : String(err)}`,
+            "latex",
+          );
+        }
         const afterXml = api.getXML();
         const afterNames = api.getAllObjectNames() ?? [];
         const addedLabels = afterNames.filter((n) => !beforeNames.has(n));
@@ -933,34 +1798,58 @@ export function createAgenticBridge(
           return makeError(cmd, "EVAL_LATEX_FAILED", `Engine could not evaluate LaTeX: ${latex}`, "latex");
         }
 
+        sliderMetaCache.clear();
         const lhsLabel = extractLhsLabel(latex);
-        let resultLabels = addedLabels;
-        if (addedLabels.length === 1) {
+        let resultLabels = [...addedLabels];
+
+        // Detect in-place redefinition of targetName even when helper sliders were also added
+        const targetRedefined =
+          targetName !== undefined &&
+          beforeDefs.has(targetName) &&
+          api.exists(targetName) &&
+          getDefinitionSignature(targetName) !== beforeDefs.get(targetName);
+
+        if (targetRedefined && targetName) {
+          casResultMap.delete(targetName);
+          recordSymbolicExpression(targetName, latex);
+          if (!resultLabels.includes(targetName)) {
+            resultLabels = [targetName, ...resultLabels];
+          }
+        } else if (addedLabels.length === 1) {
+          casResultMap.delete(addedLabels[0]);
           recordSymbolicExpression(addedLabels[0], latex);
         } else if (addedLabels.length > 1 && lhsLabel && addedLabels.includes(lhsLabel)) {
+          casResultMap.delete(lhsLabel);
           recordSymbolicExpression(lhsLabel, latex);
         } else if (addedLabels.length === 0) {
           // Existing object was redefined in-place
           if (lhsLabel && api.exists(lhsLabel)) {
+            casResultMap.delete(lhsLabel);
             recordSymbolicExpression(lhsLabel, latex);
             resultLabels = [lhsLabel];
           } else {
             const changedDefs = afterNames.filter((n) => {
               const prev = beforeDefs.get(n);
               if (prev === undefined) return false;
-              const curr = `${api.getDefinitionString(n, false) || ""}\0${api.getCommandString(n, false) || ""}`;
-              return curr !== prev;
+              return getDefinitionSignature(n) !== prev;
             });
+            for (const lbl of changedDefs) {
+              casResultMap.delete(lbl);
+            }
             if (changedDefs.length === 1) {
               recordSymbolicExpression(changedDefs[0], latex);
+              resultLabels = changedDefs;
+            } else if (changedDefs.length > 1) {
               resultLabels = changedDefs;
             }
           }
         }
 
-        const objects = resultLabels
-          .filter((l) => api.exists(l))
-          .map((l) => inspectObject(api, l, symbolicLatexMap));
+        if (targetName && !targetRedefined) {
+          cleanupReplacedTarget(targetName, beforeDefs.get(targetName), resultLabels);
+        }
+
+        const objects = inspectObjectsFast(resultLabels);
         return {
           ok: true,
           commandId: cmd.id,
@@ -981,11 +1870,10 @@ export function createAgenticBridge(
         if (!ok) {
           return makeError(cmd, "EVAL_MATHML_FAILED", "Engine could not evaluate MathML", "mathml");
         }
+        sliderMetaCache.clear();
         const afterNames = api.getAllObjectNames() ?? [];
         const addedLabels = afterNames.filter((n) => !beforeNames.has(n));
-        const objects = addedLabels
-          .filter((l) => api.exists(l))
-          .map((l) => inspectObject(api, l, symbolicLatexMap));
+        const objects = inspectObjectsFast(addedLabels);
         return {
           ok: true,
           commandId: cmd.id,
@@ -1014,11 +1902,11 @@ export function createAgenticBridge(
             ? patch.coords
             : [patch.coords.x, patch.coords.y];
           api.setCoords(name, x, y);
-          if (!shouldStoreSymbolicLatex(api, name)) symbolicLatexMap.delete(name);
+          if (!shouldStoreSymbolicLatex(api, name, casResultMap)) symbolicLatexMap.delete(name);
         }
         if (typeof patch.value === "number") {
           api.setValue(name, patch.value);
-          if (!shouldStoreSymbolicLatex(api, name)) symbolicLatexMap.delete(name);
+          if (!shouldStoreSymbolicLatex(api, name, casResultMap)) symbolicLatexMap.delete(name);
         }
         if (typeof patch.color === "string") {
           const rgb = parseHexColor(patch.color);
@@ -1054,6 +1942,7 @@ export function createAgenticBridge(
         if (typeof patch.animating === "boolean") {
           api.setAnimating(name, patch.animating);
           if (patch.animating) api.startAnimation();
+          sliderMetaCache.delete(name);
         }
 
         return {
@@ -1062,7 +1951,7 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: inspectObject(api, name, symbolicLatexMap),
+          data: inspectObjectFast(name),
         };
       }
 
@@ -1080,6 +1969,8 @@ export function createAgenticBridge(
           if (typeof n === "string" && api.exists(n)) {
             api.deleteObject(n);
             symbolicLatexMap.delete(n);
+            casResultMap.delete(n);
+            sliderMetaCache.delete(n);
             deleted.push(n);
           }
         }
@@ -1107,6 +1998,9 @@ export function createAgenticBridge(
           return makeError(cmd, "RENAME_FAILED", `Could not rename '${oldName}' to '${newName}'`);
         }
         renameSymbolicLatexKey(symbolicLatexMap, oldName, newName);
+        renameCasResultKey(casResultMap, oldName, newName);
+        sliderMetaCache.delete(oldName);
+        sliderMetaCache.delete(newName);
         return {
           ok: true,
           commandId: cmd.id,
@@ -1114,6 +2008,149 @@ export function createAgenticBridge(
           changed: true,
           sceneVersion,
           data: { oldName, newName },
+        };
+      }
+
+      case "geometry.construct": {
+        const kind = payload.kind as LightspearGeometryConstructKind | undefined;
+        if (typeof kind !== "string" || !VALID_GEOMETRY_CONSTRUCT_KINDS.has(kind)) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            `geometry.construct requires a supported 'kind' (got '${String(kind)}')`,
+            "kind",
+          );
+        }
+        const args = payload.args as LightspearGeometryArg[] | undefined;
+        const name = typeof payload.name === "string" ? payload.name : undefined;
+
+        let rgb: [number, number, number] | null = null;
+        if (typeof payload.color === "string") {
+          rgb = parseHexColor(payload.color);
+          if (!rgb) {
+            return makeError(cmd, "INVALID_COLOR", `Invalid hex color: ${payload.color}`, "color");
+          }
+        }
+
+        const built = buildGeometryConstructCommand(kind, args ?? [], name);
+        if (!built.ok) {
+          return makeError(cmd, "INVALID_PAYLOAD", built.message, "args");
+        }
+
+        const evalRes = evalSingleCommand(api, built.command);
+        if (!evalRes.ok) {
+          return makeError(
+            cmd,
+            "CONSTRUCT_FAILED",
+            `GeoGebra could not construct '${kind}' via: ${built.command}`,
+          );
+        }
+
+        const uniqueLabels = [...new Set(evalRes.labels)];
+        for (const label of uniqueLabels) {
+          sliderMetaCache.delete(label);
+          if (!api.exists(label)) continue;
+          if (rgb) {
+            api.setColor(label, rgb[0], rgb[1], rgb[2]);
+          }
+          if (typeof payload.lineThickness === "number" && Number.isFinite(payload.lineThickness)) {
+            api.setLineThickness(label, payload.lineThickness);
+          }
+          if (typeof payload.labelVisible === "boolean") {
+            api.setLabelVisible(label, payload.labelVisible);
+          }
+        }
+
+        const objects = inspectObjectsFast(uniqueLabels);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: true,
+          sceneVersion,
+          data: { labels: uniqueLabels, objects },
+        };
+      }
+
+      case "geometry.measure": {
+        const kind = payload.kind as LightspearGeometryMeasureKind | undefined;
+        if (typeof kind !== "string" || !(kind in MEASURE_COMMAND_MAP)) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "geometry.measure requires 'kind' of 'distance' | 'angle' | 'area' | 'slope'",
+            "kind",
+          );
+        }
+        const rawTargets = payload.targets;
+        if (
+          !Array.isArray(rawTargets) ||
+          rawTargets.length === 0 ||
+          !rawTargets.every((t) => typeof t === "string" && t.trim().length > 0)
+        ) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "geometry.measure requires non-empty string[] 'targets'",
+            "targets",
+          );
+        }
+        const targets = (rawTargets as string[]).map((t) => t.trim());
+        const keepObject = payload.keepObject !== false;
+        const ggbCmd = `${MEASURE_COMMAND_MAP[kind]}(${targets.join(", ")})`;
+
+        const evalRes = evalSingleCommand(api, ggbCmd);
+        if (!evalRes.ok || evalRes.labels.length === 0) {
+          return makeError(
+            cmd,
+            "MEASURE_FAILED",
+            `GeoGebra could not evaluate measurement: ${ggbCmd}`,
+          );
+        }
+
+        const primaryLabel = evalRes.labels[0];
+        if (!api.exists(primaryLabel)) {
+          return makeError(
+            cmd,
+            "MEASURE_FAILED",
+            `Measurement command produced no object: ${ggbCmd}`,
+          );
+        }
+
+        const rawValue = api.getValue(primaryLabel);
+        const value = Number.isFinite(rawValue) ? rawValue : Number.NaN;
+        const valueString = api.getValueString(primaryLabel, false) || "";
+
+        for (const label of evalRes.labels) {
+          sliderMetaCache.delete(label);
+        }
+
+        if (!keepObject) {
+          for (let i = evalRes.labels.length - 1; i >= 0; i--) {
+            const label = evalRes.labels[i];
+            if (api.exists(label)) {
+              api.deleteObject(label);
+              symbolicLatexMap.delete(label);
+              sliderMetaCache.delete(label);
+            }
+          }
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: false,
+            sceneVersion,
+            data: { kind, targets, value, valueString },
+          };
+        }
+
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: true,
+          sceneVersion,
+          data: { kind, targets, value, valueString, objectName: primaryLabel },
         };
       }
 
@@ -1132,6 +2169,8 @@ export function createAgenticBridge(
           return makeError(cmd, "SLIDER_CREATE_FAILED", `Failed to create slider '${name}'`);
         }
         symbolicLatexMap.delete(name);
+        casResultMap.delete(name);
+        sliderMetaCache.delete(name);
         api.setValue(name, value);
         // Hide GeoGebra's on-canvas slider overlay by default; React sidebar controls it cleanly
         api.setVisible(name, false);
@@ -1142,7 +2181,7 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: inspectObject(api, name, symbolicLatexMap),
+          data: inspectObjectFast(name),
         };
       }
 
@@ -1213,6 +2252,7 @@ export function createAgenticBridge(
           step: nextStep,
         });
         api.evalXML(updatedXml);
+        sliderMetaCache.delete(name);
 
         const currentVal = api.getValue(name);
         if (Number.isFinite(currentVal)) {
@@ -1229,7 +2269,7 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: inspectObject(api, name, symbolicLatexMap),
+          data: inspectObjectFast(name),
         };
       }
 
@@ -1244,6 +2284,7 @@ export function createAgenticBridge(
         }
         api.setAnimating(name, animating);
         if (animating) api.startAnimation();
+        sliderMetaCache.delete(name);
         return {
           ok: true,
           commandId: cmd.id,
@@ -1291,14 +2332,189 @@ export function createAgenticBridge(
         if (xmin >= xmax || ymin >= ymax) {
           return makeError(cmd, "INVALID_BOUNDS", "xmin < xmax and ymin < ymax required");
         }
-        api.setCoordSystem(xmin, xmax, ymin, ymax);
+        const lockAspect = payload.lockAspect !== false;
+        let nextBounds: LightspearViewBounds = { xmin, xmax, ymin, ymax };
+        if (lockAspect) {
+          const { canvasSize } = readEuclidianViewState(api);
+          nextBounds = enforceEqualAspect(nextBounds, canvasSize.width, canvasSize.height);
+        }
+        api.setCoordSystem(nextBounds.xmin, nextBounds.xmax, nextBounds.ymin, nextBounds.ymax);
         return {
           ok: true,
           commandId: cmd.id,
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: { xmin, xmax, ymin, ymax },
+          data: nextBounds,
+        };
+      }
+
+      case "view.zoom": {
+        const factor = payload.factor;
+        if (typeof factor !== "number" || !Number.isFinite(factor) || factor <= 0) {
+          return makeError(cmd, "INVALID_PAYLOAD", "view.zoom requires positive finite 'factor'", "factor");
+        }
+        const { bounds, canvasSize } = readEuclidianViewState(api);
+        const cx =
+          typeof payload.centerX === "number" && Number.isFinite(payload.centerX)
+            ? payload.centerX
+            : (bounds.xmin + bounds.xmax) / 2;
+        const cy =
+          typeof payload.centerY === "number" && Number.isFinite(payload.centerY)
+            ? payload.centerY
+            : (bounds.ymin + bounds.ymax) / 2;
+        const halfW = (bounds.xmax - bounds.xmin) / (2 * factor);
+        const halfH = (bounds.ymax - bounds.ymin) / (2 * factor);
+        const nextBounds = enforceEqualAspect(
+          {
+            xmin: cx - halfW,
+            xmax: cx + halfW,
+            ymin: cy - halfH,
+            ymax: cy + halfH,
+          },
+          canvasSize.width,
+          canvasSize.height,
+        );
+        api.setCoordSystem(nextBounds.xmin, nextBounds.xmax, nextBounds.ymin, nextBounds.ymax);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: true,
+          sceneVersion,
+          data: nextBounds,
+        };
+      }
+
+      case "view.fitObjects": {
+        const explicitNames = Array.isArray(payload.names)
+          ? (payload.names.filter((n): n is string => typeof n === "string" && n.trim().length > 0))
+          : undefined;
+        const padding =
+          typeof payload.padding === "number" && Number.isFinite(payload.padding) && payload.padding >= 0
+            ? payload.padding
+            : 0.15;
+
+        const { bounds: currentBounds, canvasSize } = readEuclidianViewState(api);
+        const allNames = explicitNames ?? (api.getAllObjectNames() ?? []);
+
+        const xs: number[] = [];
+        const ys: number[] = [];
+        let fittedCount = 0;
+
+        // Pass 1: collect coordinates from defined points
+        for (const name of allNames) {
+          if (!api.exists(name) || !api.isDefined(name)) continue;
+          if (!explicitNames && !api.getVisible(name)) continue;
+          const objType = api.getObjectType(name);
+          if (objType === "point") {
+            const x = api.getXcoord(name);
+            const y = api.getYcoord(name);
+            if (Number.isFinite(x) && Number.isFinite(y)) {
+              xs.push(x);
+              ys.push(y);
+              fittedCount++;
+            }
+          }
+        }
+
+        // Pass 2: if no points found, sample functions across the current x-range
+        if (xs.length === 0) {
+          const functionNames = allNames.filter(
+            (name) =>
+              api.exists(name) &&
+              api.isDefined(name) &&
+              (explicitNames !== undefined || api.getVisible(name)) &&
+              api.getObjectType(name) === "function",
+          );
+          if (functionNames.length > 0) {
+            const span = currentBounds.xmax - currentBounds.xmin;
+            const sampleMin = Number.isFinite(span) && span > 1e-3 && span < 1e4 ? currentBounds.xmin : -10;
+            const sampleMax = Number.isFinite(span) && span > 1e-3 && span < 1e4 ? currentBounds.xmax : 10;
+            const sampleCount = 21;
+            const tmpX = "__ls_fit_x";
+            const tmpY = "__ls_fit_y";
+
+            try {
+              const xRes = evalSingleCommand(api, `${tmpX} = ${sampleMin}`);
+              if (xRes.ok && api.exists(tmpX)) {
+                for (const fnName of functionNames) {
+                  let fnContributed = false;
+                  const yRes = evalSingleCommand(api, `${tmpY} = ${fnName}(${tmpX})`);
+                  if (yRes.ok && api.exists(tmpY)) {
+                    for (let i = 0; i < sampleCount; i++) {
+                      const sx = sampleMin + ((sampleMax - sampleMin) * i) / (sampleCount - 1);
+                      api.setValue(tmpX, sx);
+                      const sy = api.getValue(tmpY);
+                      if (Number.isFinite(sy) && Math.abs(sy) < 1e4) {
+                        xs.push(sx);
+                        ys.push(sy);
+                        fnContributed = true;
+                      }
+                    }
+                    api.deleteObject(tmpY);
+                  }
+                  if (fnContributed) fittedCount++;
+                }
+              }
+            } finally {
+              if (api.exists(tmpY)) api.deleteObject(tmpY);
+              if (api.exists(tmpX)) api.deleteObject(tmpX);
+            }
+          }
+        }
+
+        if (xs.length === 0 || ys.length === 0) {
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: false,
+            sceneVersion,
+            data: { bounds: currentBounds, fittedCount: 0 },
+          };
+        }
+
+        const minX = Math.min(...xs);
+        const maxX = Math.max(...xs);
+        const minY = Math.min(...ys);
+        const maxY = Math.max(...ys);
+
+        let spanX = maxX - minX;
+        let spanY = maxY - minY;
+        if (spanX < 1e-6 && spanY < 1e-6) {
+          spanX = 4;
+          spanY = 4;
+        } else if (spanX < 1e-6) {
+          spanX = Math.max(spanY * 0.25, 2);
+        } else if (spanY < 1e-6) {
+          spanY = Math.max(spanX * 0.25, 2);
+        }
+
+        const padX = Math.max(spanX * padding, 0.5);
+        const padY = Math.max(spanY * padding, 0.5);
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        const rawBounds: LightspearViewBounds = {
+          xmin: cx - spanX / 2 - padX,
+          xmax: cx + spanX / 2 + padX,
+          ymin: cy - spanY / 2 - padY,
+          ymax: cy + spanY / 2 + padY,
+        };
+        const fittedBounds = enforceEqualAspect(rawBounds, canvasSize.width, canvasSize.height);
+        api.setCoordSystem(
+          fittedBounds.xmin,
+          fittedBounds.xmax,
+          fittedBounds.ymin,
+          fittedBounds.ymax,
+        );
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: true,
+          sceneVersion,
+          data: { bounds: fittedBounds, fittedCount },
         };
       }
 
@@ -1329,16 +2545,19 @@ export function createAgenticBridge(
         };
       }
 
-      case "view.reset":
-        api.setCoordSystem(-10, 10, -6, 6);
+      case "view.reset": {
+        const { canvasSize } = readEuclidianViewState(api);
+        const resetBounds = enforceEqualAspect(DEFAULT_BOUNDS, canvasSize.width, canvasSize.height);
+        api.setCoordSystem(resetBounds.xmin, resetBounds.xmax, resetBounds.ymin, resetBounds.ymax);
         return {
           ok: true,
           commandId: cmd.id,
           type: cmd.type,
           changed: true,
           sceneVersion,
-          data: { xmin: -10, xmax: 10, ymin: -6, ymax: 6 },
+          data: resetBounds,
         };
+      }
 
       case "view.screenshot": {
         const scale = typeof payload.scale === "number" ? payload.scale : 1.5;
@@ -1357,27 +2576,81 @@ export function createAgenticBridge(
         };
       }
 
-      case "history.undo":
+      case "history.undo": {
+        if (undoStack.length > 0) {
+          redoStack.push(captureHistoryEntry());
+          if (redoStack.length > MAX_HISTORY_ENTRIES) {
+            redoStack.shift();
+          }
+          const prev = undoStack.pop()!;
+          applyHistoryEntry(prev);
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: true,
+            sceneVersion,
+            data: snapshot(),
+          };
+        }
+        const beforeNative = captureHistoryEntry();
         api.undo();
+        sliderMetaCache.clear();
+        const afterXml = api.getXML();
+        const changed = afterXml !== beforeNative.xml;
+        if (changed) {
+          redoStack.push(beforeNative);
+          if (redoStack.length > MAX_HISTORY_ENTRIES) {
+            redoStack.shift();
+          }
+        }
         return {
           ok: true,
           commandId: cmd.id,
           type: cmd.type,
-          changed: true,
+          changed,
           sceneVersion,
           data: snapshot(),
         };
+      }
 
-      case "history.redo":
+      case "history.redo": {
+        if (redoStack.length > 0) {
+          undoStack.push(captureHistoryEntry());
+          if (undoStack.length > MAX_HISTORY_ENTRIES) {
+            undoStack.shift();
+          }
+          const next = redoStack.pop()!;
+          applyHistoryEntry(next);
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: true,
+            sceneVersion,
+            data: snapshot(),
+          };
+        }
+        const beforeNative = captureHistoryEntry();
         api.redo();
+        sliderMetaCache.clear();
+        const afterXml = api.getXML();
+        const changed = afterXml !== beforeNative.xml;
+        if (changed) {
+          undoStack.push(beforeNative);
+          if (undoStack.length > MAX_HISTORY_ENTRIES) {
+            undoStack.shift();
+          }
+        }
         return {
           ok: true,
           commandId: cmd.id,
           type: cmd.type,
-          changed: true,
+          changed,
           sceneVersion,
           data: snapshot(),
         };
+      }
 
       case "io.exportXml":
         return {
@@ -1395,6 +2668,8 @@ export function createAgenticBridge(
         }
         api.setXML(payload.xml);
         symbolicLatexMap.clear();
+        casResultMap.clear();
+        sliderMetaCache.clear();
         return {
           ok: true,
           commandId: cmd.id,
@@ -1420,9 +2695,19 @@ export function createAgenticBridge(
           return makeError(cmd, "INVALID_PAYLOAD", "io.importGgb requires non-empty 'base64'", "base64");
         }
         await new Promise<void>((resolve) => {
-          api.setBase64(payload.base64 as string, () => resolve());
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(finish, 400);
+          api.setBase64(payload.base64 as string, finish);
         });
         symbolicLatexMap.clear();
+        casResultMap.clear();
+        sliderMetaCache.clear();
         return {
           ok: true,
           commandId: cmd.id,
@@ -1430,6 +2715,248 @@ export function createAgenticBridge(
           changed: true,
           sceneVersion,
           data: snapshot(),
+        };
+      }
+
+      case "io.exportSvg": {
+        if (typeof api.exportSVG !== "function") {
+          return makeError(
+            cmd,
+            "UNSUPPORTED_OPERATION",
+            "Engine instance does not expose exportSVG",
+          );
+        }
+        const timeoutMs =
+          typeof payload.timeoutMs === "number" &&
+          Number.isFinite(payload.timeoutMs) &&
+          payload.timeoutMs > 0
+            ? payload.timeoutMs
+            : 5000;
+        const svg = await new Promise<string>((resolve, reject) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(new Error(`exportSVG timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          try {
+            api.exportSVG!((resultSvg: string) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve(typeof resultSvg === "string" ? resultSvg : "");
+            });
+          } catch (err) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(err);
+            }
+          }
+        });
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data: { svg },
+        };
+      }
+
+      case "cas.simplify": {
+        const latex = typeof payload.latex === "string" ? payload.latex.trim() : "";
+        if (!latex) {
+          return makeError(cmd, "INVALID_PAYLOAD", "cas.simplify requires non-empty 'latex'", "latex");
+        }
+        const data = await casSimplify(latex);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data,
+        };
+      }
+
+      case "cas.expand": {
+        const latex = typeof payload.latex === "string" ? payload.latex.trim() : "";
+        if (!latex) {
+          return makeError(cmd, "INVALID_PAYLOAD", "cas.expand requires non-empty 'latex'", "latex");
+        }
+        const data = await casExpand(latex);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data,
+        };
+      }
+
+      case "cas.factor": {
+        const latex = typeof payload.latex === "string" ? payload.latex.trim() : "";
+        if (!latex) {
+          return makeError(cmd, "INVALID_PAYLOAD", "cas.factor requires non-empty 'latex'", "latex");
+        }
+        const data = await casFactor(latex);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data,
+        };
+      }
+
+      case "cas.solve": {
+        const latex = typeof payload.latex === "string" ? payload.latex.trim() : "";
+        if (!latex) {
+          return makeError(cmd, "INVALID_PAYLOAD", "cas.solve requires non-empty 'latex'", "latex");
+        }
+        const variable =
+          typeof payload.variable === "string" && payload.variable.trim()
+            ? payload.variable.trim()
+            : undefined;
+        const plotSolutions = Boolean(payload.plotSolutions);
+        const solved = await casSolve(latex, variable);
+
+        if (!plotSolutions) {
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: false,
+            sceneVersion,
+            data: solved,
+          };
+        }
+
+        const plottedLabels: string[] = [];
+        for (const root of solved.numericSolutions) {
+          const coord = Math.abs(root) < 1e-12 ? 0 : root;
+          const evalRes = evalSingleCommand(api, `(${coord}, 0)`);
+          if (evalRes.ok) {
+            plottedLabels.push(...evalRes.labels);
+          }
+        }
+        const uniqueLabels = [...new Set(plottedLabels)];
+        sliderMetaCache.clear();
+        const objects = inspectObjectsFast(uniqueLabels);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: uniqueLabels.length > 0,
+          sceneVersion,
+          data: {
+            ...solved,
+            plottedLabels: uniqueLabels,
+            objects,
+          },
+        };
+      }
+
+      case "cas.differentiate": {
+        const latex = typeof payload.latex === "string" ? payload.latex.trim() : "";
+        if (!latex) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "cas.differentiate requires non-empty 'latex'",
+            "latex",
+          );
+        }
+        const variable =
+          typeof payload.variable === "string" && payload.variable.trim()
+            ? payload.variable.trim()
+            : undefined;
+        const order = payload.order !== undefined ? Number(payload.order) : 1;
+        if (!Number.isInteger(order) || order < 1 || order > 12) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "cas.differentiate 'order' must be an integer between 1 and 12",
+            "order",
+          );
+        }
+        const plot = Boolean(payload.plot);
+        let name: string | undefined;
+        if (payload.name !== undefined) {
+          if (typeof payload.name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(payload.name.trim())) {
+            return makeError(
+              cmd,
+              "INVALID_PAYLOAD",
+              `Invalid derivative object name '${String(payload.name)}'`,
+              "name",
+            );
+          }
+          name = payload.name.trim();
+        }
+
+        const diff = await casDifferentiate(latex, variable, order);
+        if (!plot) {
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: false,
+            sceneVersion,
+            data: diff,
+          };
+        }
+
+        const ggbBody = normalizeCasLatexForGeoGebra(diff.latex);
+        const evalExpr = name ? `${name}(${diff.variable}) = ${ggbBody}` : ggbBody;
+        const evalOut = evalLatexAndCollectLabels(evalExpr, 0);
+        if (!evalOut.ok) {
+          return makeError(
+            cmd,
+            "EVAL_LATEX_FAILED",
+            evalOut.errorMessage
+              ? `Engine threw while plotting derivative: ${evalOut.errorMessage}`
+              : `Engine could not plot derivative: ${evalExpr}`,
+          );
+        }
+        sliderMetaCache.clear();
+        const uniqueLabels = [...new Set(evalOut.labels)];
+        for (const lbl of uniqueLabels) {
+          casResultMap.delete(lbl);
+        }
+        if (uniqueLabels.length === 1) {
+          recordSymbolicExpression(uniqueLabels[0], evalExpr);
+        }
+        const objects = inspectObjectsFast(uniqueLabels);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: true,
+          sceneVersion,
+          data: {
+            ...diff,
+            plottedLabels: uniqueLabels,
+            objects,
+          },
+        };
+      }
+
+      case "cas.evaluate": {
+        const latex = typeof payload.latex === "string" ? payload.latex.trim() : "";
+        if (!latex) {
+          return makeError(cmd, "INVALID_PAYLOAD", "cas.evaluate requires non-empty 'latex'", "latex");
+        }
+        const data = await casEvaluate(latex);
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: false,
+          sceneVersion,
+          data,
         };
       }
     }
@@ -1466,6 +2993,7 @@ export function createAgenticBridge(
       const preBatchXml = api.getXML();
       const preBatchVersion = sceneVersion;
       const preBatchSymbolicLatex = new Map(symbolicLatexMap);
+      const preBatchCasResults = new Map(casResultMap);
       const results: LightspearCommandResult[] = [];
       let anyChanged = false;
       let failed = false;
@@ -1493,6 +3021,8 @@ export function createAgenticBridge(
         try {
           api.setXML(preBatchXml);
           restoreSymbolicLatexMap(preBatchSymbolicLatex);
+          restoreCasResultMap(preBatchCasResults);
+          sliderMetaCache.clear();
         } finally {
           suppressNativeEvents = false;
         }
@@ -1517,10 +3047,14 @@ export function createAgenticBridge(
         }
       } else if (anyChanged) {
         if (commit) {
-          try {
-            api.setUndoPoint();
-          } catch {
-            // Best-effort undo checkpoint
+          const allHistoryOnly = commands.every(
+            (c) => c.type === "history.undo" || c.type === "history.redo",
+          );
+          if (!allHistoryOnly) {
+            pushUndoEntry(
+              captureHistoryEntry(preBatchXml, preBatchSymbolicLatex, preBatchCasResults),
+            );
+            commitUndoPoint();
           }
         }
         emit({ type: "sceneChanged", sceneVersion });
@@ -1530,9 +3064,26 @@ export function createAgenticBridge(
     });
   }
 
+  function getDomains(): string[] {
+    return [...new Set(COMMAND_DOCS.map((d) => d.domain))];
+  }
+
+  function getManifest(): LightspearManifest {
+    return {
+      name: "lightspear",
+      version: BRIDGE_VERSION,
+      domains: getDomains(),
+      commands: COMMAND_DOCS.slice(),
+    };
+  }
+
   const controller: LightspearController = {
     api,
     getState: snapshot,
+    inspectObjectFast,
+    inspectObjectsFast,
+    setNumericValueFast,
+    commitUndoPoint,
     execute,
     executeBatch,
     canExecute,
@@ -1540,25 +3091,29 @@ export function createAgenticBridge(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    domains: () => [...new Set(COMMAND_DOCS.map((d) => d.domain))],
+    domains: getDomains,
     describe: (type) => COMMAND_MAP.get(type),
     docs: () => COMMAND_DOCS.slice(),
+    manifest: getManifest,
 
     scene: {
       get: () => execute({ type: "scene.get" }),
+      summary: () => execute({ type: "scene.summary" }),
       clear: () => execute({ type: "scene.clear" }),
     },
     objects: {
+      get: (name) => execute({ type: "objects.get", payload: { name } }),
+      list: (filter) => execute({ type: "objects.list", payload: filter }),
       eval: (command, meta) =>
         execute({
           type: "objects.eval",
           payload: Array.isArray(command) ? { commands: command } : { command },
           meta,
         }),
-      evalLatex: (latex, meta) =>
+      evalLatex: (latexOrParams, meta) =>
         execute({
           type: "objects.evalLatex",
-          payload: { latex },
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
           meta,
         }),
       evalMathml: (mathml, meta) =>
@@ -1578,6 +3133,12 @@ export function createAgenticBridge(
       rename: (oldName, newName, meta) =>
         execute({ type: "objects.rename", payload: { oldName, newName }, meta }),
     },
+    geometry: {
+      construct: (params, meta) =>
+        execute({ type: "geometry.construct", payload: params, meta }),
+      measure: (params, meta) =>
+        execute({ type: "geometry.measure", payload: params, meta }),
+    },
     sliders: {
       create: (params, meta) => execute({ type: "sliders.create", payload: params, meta }),
       update: (params, meta) => execute({ type: "sliders.update", payload: params, meta }),
@@ -1590,6 +3151,8 @@ export function createAgenticBridge(
     view: {
       getBounds: () => execute({ type: "view.getBounds" }),
       setBounds: (bounds, meta) => execute({ type: "view.setBounds", payload: bounds, meta }),
+      zoom: (params, meta) => execute({ type: "view.zoom", payload: params, meta }),
+      fitObjects: (params, meta) => execute({ type: "view.fitObjects", payload: params, meta }),
       setAxes: (x, y, meta) => execute({ type: "view.setAxes", payload: { x, y }, meta }),
       setGrid: (visible, meta) => execute({ type: "view.setGrid", payload: { visible }, meta }),
       reset: (meta) => execute({ type: "view.reset", meta }),
@@ -1604,6 +3167,41 @@ export function createAgenticBridge(
       importXml: (xml) => execute({ type: "io.importXml", payload: { xml } }),
       exportGgb: () => execute({ type: "io.exportGgb" }),
       importGgb: (base64) => execute({ type: "io.importGgb", payload: { base64 } }),
+      exportSvg: () => execute({ type: "io.exportSvg" }),
+    },
+    cas: {
+      simplify: (latexOrParams) =>
+        execute({
+          type: "cas.simplify",
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
+        }),
+      expand: (latexOrParams) =>
+        execute({
+          type: "cas.expand",
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
+        }),
+      factor: (latexOrParams) =>
+        execute({
+          type: "cas.factor",
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
+        }),
+      solve: (latexOrParams, meta) =>
+        execute({
+          type: "cas.solve",
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
+          meta,
+        }),
+      differentiate: (latexOrParams, meta) =>
+        execute({
+          type: "cas.differentiate",
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
+          meta,
+        }),
+      evaluate: (latexOrParams) =>
+        execute({
+          type: "cas.evaluate",
+          payload: typeof latexOrParams === "string" ? { latex: latexOrParams } : latexOrParams,
+        }),
     },
     destroy() {
       if (destroyed) return;
@@ -1621,6 +3219,10 @@ export function createAgenticBridge(
       emit({ type: "destroyed", sceneVersion });
       listeners.clear();
       symbolicLatexMap.clear();
+      casResultMap.clear();
+      sliderMetaCache.clear();
+      undoStack.length = 0;
+      redoStack.length = 0;
       onDestroy();
     },
   };

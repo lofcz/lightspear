@@ -1,0 +1,778 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(import.meta.dirname, "..");
+const PORT = 5196;
+const URL = `http://127.0.0.1:${PORT}/`;
+
+function loadPlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_PATH,
+    "playwright",
+    "/run/media/lofcz/ssd_external/GitHub/fika/node_modules/playwright",
+    "/run/media/lofcz/ssd_external/GitHub/sciobot-next/node_modules/playwright",
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      return require(c);
+    } catch {
+      // try next
+    }
+  }
+  throw new Error("Playwright not found. Install playwright or set PLAYWRIGHT_PATH.");
+}
+
+async function waitForServer(url, timeoutMs = 20_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Dev server did not start at ${url}`);
+}
+
+function loadEuclidianModeFromSource() {
+  const typesPath = path.join(ROOT, "src", "engine", "types.ts");
+  const src = fs.readFileSync(typesPath, "utf8");
+  const match = /export\s+const\s+EuclidianMode\s*=\s*(\{[\s\S]*?\})\s*as\s+const\s*;/.exec(src);
+  if (!match) {
+    throw new Error("Could not parse EuclidianMode from src/engine/types.ts");
+  }
+  return vm.runInNewContext(`(${match[1]})`, Object.create(null), {
+    filename: "EuclidianMode",
+    timeout: 1000,
+  });
+}
+
+function loadDiskManifest() {
+  const manifestPath = path.join(ROOT, "dist", "embed", "agentic-manifest.json");
+  if (!fs.existsSync(manifestPath)) return null;
+  return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+}
+
+const EuclidianMode = loadEuclidianModeFromSource();
+const diskManifest = loadDiskManifest();
+
+// Pre-browser static contract assertions on EuclidianMode constants
+const staticFailures = [];
+function assertStatic(condition, message) {
+  if (!condition) staticFailures.push(message);
+}
+assertStatic(EuclidianMode.AREA === 49, `Expected EuclidianMode.AREA === 49, got ${EuclidianMode.AREA}`);
+assertStatic(EuclidianMode.SLOPE === 50, `Expected EuclidianMode.SLOPE === 50, got ${EuclidianMode.SLOPE}`);
+assertStatic(
+  EuclidianMode.MIRROR_AT_LINE === 30,
+  `Expected EuclidianMode.MIRROR_AT_LINE === 30, got ${EuclidianMode.MIRROR_AT_LINE}`,
+);
+assertStatic(EuclidianMode.ROOTS === 76, `Expected EuclidianMode.ROOTS === 76, got ${EuclidianMode.ROOTS}`);
+assertStatic(
+  EuclidianMode.EXTREMUM === 75,
+  `Expected EuclidianMode.EXTREMUM === 75, got ${EuclidianMode.EXTREMUM}`,
+);
+
+if (staticFailures.length > 0) {
+  console.error("STATIC CONTRACT CHECKS FAILED:\n" + staticFailures.map((f) => `  - ${f}`).join("\n"));
+  process.exit(1);
+}
+
+const { chromium } = loadPlaywright();
+const server = spawn("bun", ["run", "dev"], {
+  cwd: ROOT,
+  env: { ...process.env, PORT: String(PORT), CI: "1" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+
+let serverReadyResolve;
+const serverReady = new Promise((r) => (serverReadyResolve = r));
+const onLog = (d) => {
+  if (d.toString().includes("built in")) serverReadyResolve();
+};
+server.stdout.on("data", onLog);
+server.stderr.on("data", onLog);
+
+let browser;
+try {
+  await Promise.race([serverReady, new Promise((r) => setTimeout(r, 8000))]);
+  await waitForServer(URL);
+
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto(URL, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(
+    () => Boolean(window.__lightspear && typeof window.__lightspear.manifest === "function"),
+    null,
+    { timeout: 30_000 },
+  );
+  await page.waitForTimeout(400);
+
+  const suiteReport = await page.evaluate(
+    async ({ euclidianMode, expectedManifest }) => {
+      const ctrl = window.__lightspear;
+      const results = [];
+
+      function assert(cond, msg) {
+        if (!cond) throw new Error(msg);
+      }
+
+      function assertApprox(actual, expected, tol, label) {
+        assert(
+          typeof actual === "number" && Number.isFinite(actual) && Math.abs(actual - expected) <= tol,
+          `${label}: expected ~${expected} (±${tol}), got ${actual}`,
+        );
+      }
+
+      async function runTest(name, fn) {
+        const t0 = performance.now();
+        try {
+          const detail = await fn();
+          results.push({ name, ok: true, ms: Number((performance.now() - t0).toFixed(1)), detail });
+        } catch (err) {
+          results.push({
+            name,
+            ok: false,
+            ms: Number((performance.now() - t0).toFixed(1)),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // 1. Introspection: manifest(), domains(), docs(), describe(), canExecute()
+      await runTest("introspection: manifest/domains/docs/describe/canExecute", async () => {
+        const manifest = ctrl.manifest();
+        const domains = ctrl.domains();
+        const docs = ctrl.docs();
+        assert(manifest.name === "lightspear", `manifest.name=${manifest.name}`);
+        assert(typeof manifest.version === "string" && manifest.version.length > 0, "manifest.version missing");
+        const expectedDomains = ["scene", "objects", "geometry", "sliders", "tools", "view", "history", "io", "cas"];
+        assert(
+          JSON.stringify(domains) === JSON.stringify(expectedDomains),
+          `domains mismatch: ${JSON.stringify(domains)}`,
+        );
+        assert(docs.length === 38, `expected 38 command docs, got ${docs.length}`);
+        assert(manifest.commands.length === 38, `expected 38 manifest commands, got ${manifest.commands.length}`);
+
+        for (const d of docs) {
+          const desc = ctrl.describe(d.type);
+          assert(desc && desc.type === d.type, `describe(${d.type}) failed`);
+          const cap = ctrl.canExecute({ type: d.type });
+          assert(cap.ok === true, `canExecute(${d.type}) returned false`);
+        }
+
+        const unknownCap = ctrl.canExecute({ type: "nonexistent.command" });
+        assert(unknownCap.ok === false && Boolean(unknownCap.reason), "canExecute(unknown) should be false");
+        assert(ctrl.describe("nonexistent.command") === undefined, "describe(unknown) should be undefined");
+
+        if (expectedManifest) {
+          assert(
+            JSON.stringify(manifest) === JSON.stringify(expectedManifest),
+            "Runtime manifest() differs from dist/embed/agentic-manifest.json",
+          );
+        }
+        return { domainCount: domains.length, commandCount: docs.length, matchesDiskManifest: Boolean(expectedManifest) };
+      });
+
+      // 2. Scene domain: scene.clear, scene.get, scene.summary
+      await runTest("scene: clear, get, summary", async () => {
+        const clr = await ctrl.scene.clear();
+        assert(clr.ok && clr.data.objectCount === 0, "scene.clear failed");
+
+        await ctrl.objects.eval(["P0 = (1, 2)", "f0(x) = x^2"]);
+        const snapRes = await ctrl.scene.get();
+        assert(snapRes.ok && snapRes.data.objectCount >= 2, "scene.get failed");
+
+        const sumRes = await ctrl.scene.summary();
+        assert(sumRes.ok, "scene.summary failed");
+        assert(sumRes.data.objectCount === snapRes.data.objectCount, "summary objectCount mismatch");
+        const p0 = sumRes.data.objects.find((o) => o.name === "P0");
+        assert(p0 && p0.type === "point" && p0.coords?.x === 1 && p0.coords?.y === 2, "summary missing P0 coords");
+        assert(typeof p0.expression === "string" && p0.expression.length > 0, "summary missing expression");
+        return { objectCount: sumRes.data.objectCount };
+      });
+
+      // 3. Objects domain: eval, evalLatex (+ targetName redefinition), evalMathml, get, list, update, rename, delete
+      await runTest("objects: eval, evalLatex (with targetName), evalMathml, get, list, update, rename, delete", async () => {
+        await ctrl.scene.clear();
+
+        // objects.eval
+        const evalRes = await ctrl.objects.eval(["A = (1, 2)", "B = (5, 4)"]);
+        assert(evalRes.ok && evalRes.data.labels.includes("A") && evalRes.data.labels.includes("B"), "objects.eval failed");
+
+        // objects.evalLatex initial
+        const latexRes = await ctrl.objects.evalLatex("q(x) = \\frac{1}{2}x^{2} + 1");
+        assert(latexRes.ok && latexRes.data.labels.includes("q"), "objects.evalLatex create failed");
+
+        // objects.evalLatex in-place targetName redefinition
+        const redefRes = await ctrl.objects.evalLatex({
+          latex: "q(x) = x^{3} - 3x",
+          targetName: "q",
+        });
+        assert(redefRes.ok && redefRes.data.labels.includes("q"), "objects.evalLatex targetName redefinition failed");
+        const qAfterRedef = await ctrl.objects.get("q");
+        assert(
+          qAfterRedef.ok && /x\^3|x³/.test(qAfterRedef.data.expressionInput),
+          `Expected q redefined to cubic, got: ${qAfterRedef.data?.expressionInput}`,
+        );
+
+        // objects.evalLatex replacing targetName with a different LHS name
+        const replaceRes = await ctrl.objects.evalLatex({
+          latex: "r(x) = \\sin\\left(x\\right)",
+          targetName: "q",
+        });
+        assert(replaceRes.ok && replaceRes.data.labels.includes("r"), "objects.evalLatex replace failed");
+        const qAfterReplace = await ctrl.objects.get("q");
+        assert(!qAfterReplace.ok, "Replaced targetName 'q' should have been removed");
+
+        // objects.evalMathml
+        const mathmlRes = await ctrl.objects.evalMathml(
+          "<mrow><mi>m</mi><mo>=</mo><mn>7</mn></mrow>",
+        );
+        assert(mathmlRes.ok && mathmlRes.data.labels.length >= 1, "objects.evalMathml failed");
+
+        // objects.get & inspectObjectFast
+        const getA = await ctrl.objects.get("A");
+        assert(getA.ok && getA.data.coords?.x === 1 && getA.data.coords?.y === 2, "objects.get(A) failed");
+        const fastA = ctrl.inspectObjectFast("A");
+        assert(fastA && fastA.name === "A" && fastA.coords?.x === 1, "inspectObjectFast(A) failed");
+
+        // objects.list with filter
+        const pointsList = await ctrl.objects.list({ type: "point", visible: true });
+        assert(pointsList.ok && pointsList.data.length === 2, `Expected 2 points, got ${pointsList.data?.length}`);
+
+        // objects.update
+        const updA = await ctrl.objects.update("A", {
+          coords: [3, -1],
+          color: "#dc2626",
+          pointSize: 7,
+          caption: "Anchor",
+        });
+        assert(updA.ok, "objects.update failed");
+        assertApprox(updA.data.coords.x, 3, 1e-6, "updated A.x");
+        assertApprox(updA.data.coords.y, -1, 1e-6, "updated A.y");
+        assert(updA.data.color.toLowerCase() === "#dc2626", `expected #dc2626, got ${updA.data.color}`);
+        assert(updA.data.caption === "Anchor", `expected caption 'Anchor', got ${updA.data.caption}`);
+
+        // objects.rename
+        const renRes = await ctrl.objects.rename("A", "P");
+        assert(renRes.ok && renRes.data.oldName === "A" && renRes.data.newName === "P", "objects.rename failed");
+        assert(!(await ctrl.objects.get("A")).ok, "Old name A still exists after rename");
+        assert((await ctrl.objects.get("P")).ok, "New name P missing after rename");
+
+        // objects.delete
+        const delRes = await ctrl.objects.delete(["P", "B"]);
+        assert(
+          delRes.ok && delRes.data.deleted.includes("P") && delRes.data.deleted.includes("B"),
+          "objects.delete failed",
+        );
+        assert(!(await ctrl.objects.get("P")).ok, "P still exists after delete");
+        return { renamedTo: "P", deleted: delRes.data.deleted };
+      });
+
+      // 4. Sliders domain + 60fps setNumericValueFast (< 5ms/call)
+      await runTest("sliders: create, update, setNumericValueFast (<5ms/call), animate", async () => {
+        await ctrl.scene.clear();
+
+        const created = await ctrl.sliders.create({ name: "k", min: -5, max: 5, step: 0.1, value: 1 });
+        assert(created.ok && created.data.name === "k", "sliders.create failed");
+        assertApprox(created.data.value, 1, 1e-6, "slider initial value");
+        assert(created.data.slider?.min === -5 && created.data.slider?.max === 5, "slider initial bounds");
+
+        // Dependent function to ensure updates propagate without breaking dependents
+        const depRes = await ctrl.objects.eval("h(x) = k * x");
+        assert(depRes.ok, "dependent function creation failed");
+
+        const updated = await ctrl.sliders.update({ name: "k", min: -10, max: 10, step: 0.25 });
+        assert(updated.ok, "sliders.update failed");
+        assert(
+          updated.data.slider?.min === -10 &&
+            updated.data.slider?.max === 10 &&
+            updated.data.slider?.step === 0.25,
+          `slider updated bounds mismatch: ${JSON.stringify(updated.data.slider)}`,
+        );
+        assert((await ctrl.objects.get("h")).ok, "Dependent function h broke after sliders.update");
+
+        // Warm-up + 60fps timing benchmark for setNumericValueFast
+        assert(ctrl.setNumericValueFast("k", 0) === true, "setNumericValueFast warmup returned false");
+        const iterations = 60;
+        const t0 = performance.now();
+        for (let i = 0; i < iterations; i++) {
+          const ok = ctrl.setNumericValueFast("k", -3 + i * 0.1);
+          assert(ok === true, `setNumericValueFast failed at iteration ${i}`);
+        }
+        const elapsedMs = performance.now() - t0;
+        const avgMs = elapsedMs / iterations;
+        assert(avgMs < 5, `setNumericValueFast too slow: ${avgMs.toFixed(3)}ms/call (budget < 5ms)`);
+
+        const afterFast = ctrl.inspectObjectFast("k");
+        assertApprox(afterFast.value, -3 + (iterations - 1) * 0.1, 1e-6, "slider value after fast loop");
+
+        // sliders.animate start & stop
+        const animOn = await ctrl.sliders.animate("k", true, 1.5);
+        assert(animOn.ok && animOn.data.animating === true, "sliders.animate(true) failed");
+        const animOff = await ctrl.sliders.animate("k", false);
+        assert(animOff.ok && animOff.data.animating === false, "sliders.animate(false) failed");
+
+        return { avgFastMs: Number(avgMs.toFixed(3)), total60CallsMs: Number(elapsedMs.toFixed(2)) };
+      });
+
+      // 5. Geometry.construct: point, segment, midpoint, perpendicular, circumcircle, polygon, roots, extremum
+      await runTest("geometry.construct: point, segment, midpoint, perpendicular, circumcircle, polygon, roots, extremum", async () => {
+        await ctrl.scene.clear();
+
+        const pA = await ctrl.geometry.construct({ kind: "point", args: [0, 0], name: "A" });
+        const pB = await ctrl.geometry.construct({ kind: "point", args: [[4, 0]], name: "B" });
+        const pC = await ctrl.geometry.construct({ kind: "point", args: [{ x: 0, y: 3 }], name: "C" });
+        assert(pA.ok && pB.ok && pC.ok, "geometry.construct(point) failed");
+
+        const seg = await ctrl.geometry.construct({
+          kind: "segment",
+          args: ["A", "B"],
+          name: "sAB",
+          color: "#2563eb",
+          lineThickness: 4,
+        });
+        assert(seg.ok && seg.data.labels.includes("sAB"), "geometry.construct(segment) failed");
+        assert(seg.data.objects[0].color.toLowerCase() === "#2563eb", "segment color not applied");
+
+        const mid = await ctrl.geometry.construct({ kind: "midpoint", args: ["A", "B"], name: "M" });
+        assert(mid.ok && mid.data.labels.includes("M"), "geometry.construct(midpoint) failed");
+        assertApprox(mid.data.objects[0].coords.x, 2, 1e-6, "midpoint.x");
+        assertApprox(mid.data.objects[0].coords.y, 0, 1e-6, "midpoint.y");
+
+        const perp = await ctrl.geometry.construct({
+          kind: "perpendicular",
+          args: ["M", "sAB"],
+          name: "perp",
+        });
+        assert(perp.ok && perp.data.labels.includes("perp"), "geometry.construct(perpendicular) failed");
+
+        const circ = await ctrl.geometry.construct({
+          kind: "circumcircle",
+          args: ["A", "B", "C"],
+          name: "circ",
+        });
+        assert(circ.ok && circ.data.labels.includes("circ"), "geometry.construct(circumcircle) failed");
+
+        const poly = await ctrl.geometry.construct({
+          kind: "polygon",
+          args: ["A", "B", "C"],
+          name: "tri",
+        });
+        assert(poly.ok && poly.data.labels.includes("tri"), "geometry.construct(polygon) failed");
+
+        // Polynomial for roots & extremum: f(x) = x^2 - 4 -> roots (-2,0), (2,0); extremum (0,-4)
+        const fnRes = await ctrl.objects.eval("f(x) = x^2 - 4");
+        assert(fnRes.ok, "polynomial setup failed");
+
+        const rootsRes = await ctrl.geometry.construct({ kind: "roots", args: ["f"] });
+        assert(rootsRes.ok && rootsRes.data.objects.length === 2, `roots failed: ${JSON.stringify(rootsRes)}`);
+        const rootXs = rootsRes.data.objects.map((o) => o.coords.x).sort((a, b) => a - b);
+        assertApprox(rootXs[0], -2, 1e-4, "root[0].x");
+        assertApprox(rootXs[1], 2, 1e-4, "root[1].x");
+
+        const extRes = await ctrl.geometry.construct({ kind: "extremum", args: ["f"] });
+        assert(extRes.ok && extRes.data.objects.length >= 1, `extremum failed: ${JSON.stringify(extRes)}`);
+        assertApprox(extRes.data.objects[0].coords.x, 0, 1e-4, "extremum.x");
+        assertApprox(extRes.data.objects[0].coords.y, -4, 1e-4, "extremum.y");
+
+        return { constructed: ["A", "B", "C", "sAB", "M", "perp", "circ", "tri"], rootXs };
+      });
+
+      // 6. Geometry.measure: distance, area, angle, slope with keepObject: false AND keepObject: true
+      await runTest("geometry.measure: distance, area, angle, slope (keepObject false & true)", async () => {
+        await ctrl.scene.clear();
+        await ctrl.geometry.construct({ kind: "point", args: [0, 0], name: "A" });
+        await ctrl.geometry.construct({ kind: "point", args: [4, 0], name: "B" });
+        await ctrl.geometry.construct({ kind: "point", args: [0, 3], name: "C" });
+        await ctrl.geometry.construct({ kind: "polygon", args: ["A", "B", "C"], name: "tri" });
+        await ctrl.geometry.construct({ kind: "line", args: ["A", [2, 4]], name: "lSlope" });
+
+        const countBefore = ctrl.getState().objectCount;
+
+        // keepObject: false -> scene objectCount must remain unchanged
+        const distNoKeep = await ctrl.geometry.measure({
+          kind: "distance",
+          targets: ["A", "B"],
+          keepObject: false,
+        });
+        assert(distNoKeep.ok && !distNoKeep.changed && !distNoKeep.data.objectName, "distance(keepObject:false) failed");
+        assertApprox(distNoKeep.data.value, 4, 1e-5, "distance(A,B)");
+        assert(ctrl.getState().objectCount === countBefore, "distance(keepObject:false) leaked object");
+
+        const areaNoKeep = await ctrl.geometry.measure({
+          kind: "area",
+          targets: ["tri"],
+          keepObject: false,
+        });
+        assert(areaNoKeep.ok && !areaNoKeep.changed && !areaNoKeep.data.objectName, "area(keepObject:false) failed");
+        assertApprox(areaNoKeep.data.value, 6, 1e-5, "area(tri)");
+        assert(ctrl.getState().objectCount === countBefore, "area(keepObject:false) leaked object");
+
+        const angleNoKeep = await ctrl.geometry.measure({
+          kind: "angle",
+          targets: ["B", "A", "C"],
+          keepObject: false,
+        });
+        assert(angleNoKeep.ok && !angleNoKeep.changed && !angleNoKeep.data.objectName, "angle(keepObject:false) failed");
+        assertApprox(angleNoKeep.data.value, Math.PI / 2, 1e-4, "angle(B,A,C)");
+        assert(ctrl.getState().objectCount === countBefore, "angle(keepObject:false) leaked object");
+
+        const slopeNoKeep = await ctrl.geometry.measure({
+          kind: "slope",
+          targets: ["lSlope"],
+          keepObject: false,
+        });
+        assert(slopeNoKeep.ok && !slopeNoKeep.changed && !slopeNoKeep.data.objectName, "slope(keepObject:false) failed");
+        assertApprox(slopeNoKeep.data.value, 2, 1e-5, "slope(lSlope)");
+        assert(ctrl.getState().objectCount === countBefore, "slope(keepObject:false) leaked object");
+
+        // keepObject: true -> each measurement persists an object in the scene
+        const distKeep = await ctrl.geometry.measure({
+          kind: "distance",
+          targets: ["B", "C"],
+          keepObject: true,
+        });
+        assert(distKeep.ok && distKeep.changed && Boolean(distKeep.data.objectName), "distance(keepObject:true) failed");
+        assertApprox(distKeep.data.value, 5, 1e-5, "distance(B,C)");
+        assert((await ctrl.objects.get(distKeep.data.objectName)).ok, "Kept distance object missing");
+
+        const areaKeep = await ctrl.geometry.measure({
+          kind: "area",
+          targets: ["tri"],
+          keepObject: true,
+        });
+        assert(areaKeep.ok && areaKeep.changed && Boolean(areaKeep.data.objectName), "area(keepObject:true) failed");
+        assertApprox(areaKeep.data.value, 6, 1e-5, "area(tri) kept");
+        assert((await ctrl.objects.get(areaKeep.data.objectName)).ok, "Kept area object missing");
+
+        const angleKeep = await ctrl.geometry.measure({
+          kind: "angle",
+          targets: ["B", "A", "C"],
+          keepObject: true,
+        });
+        assert(angleKeep.ok && angleKeep.changed && Boolean(angleKeep.data.objectName), "angle(keepObject:true) failed");
+        assertApprox(angleKeep.data.value, Math.PI / 2, 1e-4, "angle(B,A,C) kept");
+        assert((await ctrl.objects.get(angleKeep.data.objectName)).ok, "Kept angle object missing");
+
+        const slopeKeep = await ctrl.geometry.measure({
+          kind: "slope",
+          targets: ["lSlope"],
+          keepObject: true,
+        });
+        assert(slopeKeep.ok && slopeKeep.changed && Boolean(slopeKeep.data.objectName), "slope(keepObject:true) failed");
+        assertApprox(slopeKeep.data.value, 2, 1e-5, "slope(lSlope) kept");
+        assert((await ctrl.objects.get(slopeKeep.data.objectName)).ok, "Kept slope object missing");
+
+        return {
+          keptObjects: [
+            distKeep.data.objectName,
+            areaKeep.data.objectName,
+            angleKeep.data.objectName,
+            slopeKeep.data.objectName,
+          ],
+        };
+      });
+
+      // 7. View domain: setBounds (1:1 equal aspect on XML coordSystem!), zoom, fitObjects, axes, grid, reset, screenshot
+      await runTest("view: setBounds (1:1 XML xScale===yScale), zoom, fitObjects, axes, grid, reset, screenshot", async () => {
+        await ctrl.scene.clear();
+        await ctrl.geometry.construct({ kind: "point", args: [-2, -1], name: "P1" });
+        await ctrl.geometry.construct({ kind: "point", args: [6, 5], name: "P2" });
+
+        // Deliberately request non-square bounds with default lockAspect: true
+        const setRes = await ctrl.view.setBounds({ xmin: -5, xmax: 5, ymin: -20, ymax: 20 });
+        assert(setRes.ok, "view.setBounds failed");
+
+        const xmlRes = await ctrl.io.exportXml();
+        assert(xmlRes.ok, "exportXml for coordSystem check failed");
+        const coordMatch = xmlRes.data.xml.match(/<coordSystem\b([^>]*)\/?>/);
+        assert(coordMatch, "Missing <coordSystem> in GeoGebra XML");
+        const attrs = coordMatch[1];
+        const scaleMatch = attrs.match(/\bscale="([^"]+)"/);
+        const yscaleMatch = attrs.match(/\byscale="([^"]+)"/);
+        assert(scaleMatch, `Missing scale attribute in <coordSystem ${attrs}>`);
+        const xScale = Number(scaleMatch[1]);
+        const yScale = yscaleMatch ? Number(yscaleMatch[1]) : xScale;
+        assert(
+          Number.isFinite(xScale) && xScale > 0 && Math.abs(xScale - yScale) / xScale < 1e-3,
+          `Expected 1:1 equal aspect xScale===yScale, got xScale=${xScale}, yScale=${yScale} (${coordMatch[0]})`,
+        );
+
+        // view.getBounds
+        const b1 = await ctrl.view.getBounds();
+        assert(b1.ok && b1.data.xmax > b1.data.xmin && b1.data.ymax > b1.data.ymin, "view.getBounds failed");
+        const spanBeforeZoom = b1.data.xmax - b1.data.xmin;
+
+        // view.zoom (2x in)
+        const zoomRes = await ctrl.view.zoom({ factor: 2, centerX: 0, centerY: 0 });
+        assert(zoomRes.ok, "view.zoom failed");
+        const spanAfterZoom = zoomRes.data.xmax - zoomRes.data.xmin;
+        assertApprox(spanAfterZoom, spanBeforeZoom / 2, spanBeforeZoom * 0.02, "zoomed x-span");
+
+        // view.fitObjects
+        const fitRes = await ctrl.view.fitObjects({ names: ["P1", "P2"], padding: 0.2 });
+        assert(fitRes.ok && fitRes.data.fittedCount === 2, `view.fitObjects failed: ${JSON.stringify(fitRes)}`);
+        assert(
+          fitRes.data.bounds.xmin < -2 &&
+            fitRes.data.bounds.xmax > 6 &&
+            fitRes.data.bounds.ymin < -1 &&
+            fitRes.data.bounds.ymax > 5,
+          `fitObjects bounds did not contain points: ${JSON.stringify(fitRes.data.bounds)}`,
+        );
+
+        // view.setAxes, view.setGrid, view.reset
+        const axesOff = await ctrl.view.setAxes(false, false);
+        assert(axesOff.ok, "view.setAxes(false) failed");
+        const gridOff = await ctrl.view.setGrid(false);
+        assert(gridOff.ok, "view.setGrid(false) failed");
+        assert(ctrl.getState().gridVisible === false, "gridVisible should be false");
+        await ctrl.view.setAxes(true, true);
+        await ctrl.view.setGrid(true);
+
+        const resetRes = await ctrl.view.reset();
+        assert(resetRes.ok, "view.reset failed");
+
+        // view.screenshot
+        const shot = await ctrl.view.screenshot({ scale: 1, transparent: false });
+        assert(
+          shot.ok &&
+            typeof shot.data.base64 === "string" &&
+            shot.data.base64.length > 2000 &&
+            shot.data.dataUrl.startsWith("data:image/png;base64,"),
+          "view.screenshot failed",
+        );
+
+        return { xScale, yScale, screenshotBase64Len: shot.data.base64.length };
+      });
+
+      // 8. executeBatch: atomic rollback + dryRun
+      await runTest("batch: executeBatch atomic rollback & dryRun", async () => {
+        await ctrl.scene.clear();
+        await ctrl.objects.eval("KeepMe = (1, 1)");
+        const beforeState = ctrl.getState();
+
+        // Atomic rollback on mid-batch failure
+        const rollbackResults = await ctrl.executeBatch(
+          [
+            { id: "b1", type: "objects.eval", payload: { command: "TempObj = (2, 3)" } },
+            { id: "b2", type: "objects.eval", payload: { command: "INVALID_SYNTAX((((" } },
+            { id: "b3", type: "objects.eval", payload: { command: "AfterFail = (4, 5)" } },
+          ],
+          { atomic: true },
+        );
+        assert(rollbackResults.length === 3, "Expected 3 batch results");
+        assert(rollbackResults[0].ok === true && rollbackResults[0].changed === false, "First command should be rolled back");
+        assert(
+          rollbackResults[0].warnings?.some((w) => w.code === "BATCH_ROLLED_BACK"),
+          "Missing BATCH_ROLLED_BACK warning",
+        );
+        assert(rollbackResults[1].ok === false, "Second command should have failed");
+        assert(
+          rollbackResults[2].ok === false && rollbackResults[2].errors?.[0]?.code === "BATCH_SKIPPED",
+          "Third command should have been BATCH_SKIPPED",
+        );
+
+        const afterRollback = ctrl.getState();
+        assert(afterRollback.sceneVersion === beforeState.sceneVersion, "sceneVersion did not revert on atomic rollback");
+        assert(!afterRollback.objects.some((o) => o.name === "TempObj"), "TempObj leaked after atomic rollback");
+        assert(!afterRollback.objects.some((o) => o.name === "AfterFail"), "AfterFail leaked after atomic rollback");
+        assert(afterRollback.objects.some((o) => o.name === "KeepMe"), "KeepMe lost after atomic rollback");
+
+        // dryRun: true -> commands validate & report ok, but scene is completely unchanged
+        const dryResults = await ctrl.executeBatch(
+          [
+            { id: "d1", type: "objects.eval", payload: { command: "DryPt = (7, 8)" } },
+            { id: "d2", type: "geometry.construct", payload: { kind: "segment", args: ["KeepMe", "DryPt"], name: "drySeg" } },
+          ],
+          { dryRun: true },
+        );
+        assert(dryResults.every((r) => r.ok && r.changed === false), "dryRun batch results should be ok & changed:false");
+        const afterDry = ctrl.getState();
+        assert(afterDry.sceneVersion === beforeState.sceneVersion, "sceneVersion changed during dryRun");
+        assert(!afterDry.objects.some((o) => o.name === "DryPt"), "DryPt leaked during dryRun");
+        assert(!afterDry.objects.some((o) => o.name === "drySeg"), "drySeg leaked during dryRun");
+
+        return { rolledBackVersion: afterRollback.sceneVersion, dryRunVersion: afterDry.sceneVersion };
+      });
+
+      // 9. History domain: undo & redo
+      await runTest("history: undo & redo", async () => {
+        await ctrl.scene.clear();
+        const addRes = await ctrl.objects.eval("H1 = (2, 2)");
+        assert(addRes.ok && (await ctrl.objects.get("H1")).ok, "H1 creation failed");
+
+        const undoRes = await ctrl.history.undo();
+        assert(undoRes.ok, "history.undo failed");
+        assert(!(await ctrl.objects.get("H1")).ok, "H1 should not exist after undo");
+
+        const redoRes = await ctrl.history.redo();
+        assert(redoRes.ok, "history.redo failed");
+        assert((await ctrl.objects.get("H1")).ok, "H1 should exist again after redo");
+        return { undoCount: undoRes.data.objectCount, redoCount: redoRes.data.objectCount };
+      });
+
+      // 10. IO domain: exportXml, importXml, exportGgb, importGgb, exportSvg
+      await runTest("io: exportXml, importXml, exportGgb, importGgb, exportSvg", async () => {
+        await ctrl.scene.clear();
+        await ctrl.objects.eval(["IOA = (1, 1)", "IOB = (4, 3)", "ioSeg = Segment(IOA, IOB)"]);
+
+        const expXml = await ctrl.io.exportXml();
+        assert(expXml.ok && expXml.data.xml.includes("<geogebra"), "io.exportXml failed");
+
+        const expGgb = await ctrl.io.exportGgb();
+        assert(expGgb.ok && expGgb.data.base64.length > 50, "io.exportGgb failed");
+        assert(atob(expGgb.data.base64).slice(0, 2) === "PK", "io.exportGgb did not return ZIP/PK archive");
+
+        const expSvg = await ctrl.io.exportSvg();
+        assert(
+          expSvg.ok && typeof expSvg.data.svg === "string" && expSvg.data.svg.includes("<svg"),
+          `io.exportSvg failed: ${JSON.stringify(expSvg.errors)}`,
+        );
+
+        // Clear and restore via importXml
+        await ctrl.scene.clear();
+        assert(ctrl.getState().objectCount === 0, "scene.clear before importXml failed");
+        const impXml = await ctrl.io.importXml(expXml.data.xml);
+        assert(impXml.ok && impXml.data.objects.some((o) => o.name === "ioSeg"), "io.importXml failed to restore ioSeg");
+
+        // Clear and restore via importGgb
+        await ctrl.scene.clear();
+        const impGgb = await ctrl.io.importGgb(expGgb.data.base64);
+        assert(impGgb.ok && impGgb.data.objects.some((o) => o.name === "ioSeg"), "io.importGgb failed to restore ioSeg");
+
+        return {
+          xmlBytes: expXml.data.xml.length,
+          ggbBase64Bytes: expGgb.data.base64.length,
+          svgBytes: expSvg.data.svg.length,
+        };
+      });
+
+      // 11. Tools domain: tools.setMode verifying fixed EuclidianMode constants + subscribe events
+      await runTest("tools: setMode verifying fixed EuclidianMode constants & subscribe", async () => {
+        const receivedModes = [];
+        const unsub = ctrl.subscribe((ev) => {
+          if (ev.type === "modeChanged" && typeof ev.mode === "number") {
+            receivedModes.push(ev.mode);
+          }
+        });
+
+        const modesToVerify = [
+          ["AREA", euclidianMode.AREA, 49],
+          ["SLOPE", euclidianMode.SLOPE, 50],
+          ["MIRROR_AT_LINE", euclidianMode.MIRROR_AT_LINE, 30],
+          ["ROOTS", euclidianMode.ROOTS, 76],
+          ["EXTREMUM", euclidianMode.EXTREMUM, 75],
+          ["MOVE", euclidianMode.MOVE, 0],
+        ];
+
+        try {
+          for (const [label, actualConst, expectedNum] of modesToVerify) {
+            assert(actualConst === expectedNum, `EuclidianMode.${label} expected ${expectedNum}, got ${actualConst}`);
+            const res = await ctrl.tools.setMode(actualConst);
+            assert(res.ok && res.data.mode === expectedNum, `tools.setMode(${label}=${expectedNum}) failed`);
+            const liveMode = ctrl.api.getMode();
+            assert(liveMode === expectedNum, `api.getMode() after ${label} expected ${expectedNum}, got ${liveMode}`);
+          }
+        } finally {
+          unsub();
+        }
+
+        assert(receivedModes.includes(49) && receivedModes.includes(76), `modeChanged events missing: ${JSON.stringify(receivedModes)}`);
+        return { verifiedModes: modesToVerify.map(([l, v]) => `${l}=${v}`) };
+      });
+
+      // 12. Cortex CAS domain & transparent Solve/Factor/Expand/Simplify interception
+      await runTest("cas: solve/factor/expand/simplify/differentiate/evaluate + evalLatex Solve()", async () => {
+        const clear = await ctrl.scene.clear();
+        assert(clear.ok, "scene.clear before cas failed");
+
+        const solveRes = await ctrl.cas.solve({ latex: "x^2 - 5x + 6 = 0", plotSolutions: true });
+        assert(solveRes.ok, `cas.solve failed: ${JSON.stringify(solveRes.errors)}`);
+        assert(
+          Array.isArray(solveRes.data?.numericSolutions) &&
+            solveRes.data.numericSolutions.length === 2 &&
+            Math.abs(solveRes.data.numericSolutions[0] - 2) < 1e-6 &&
+            Math.abs(solveRes.data.numericSolutions[1] - 3) < 1e-6,
+          `unexpected cas.solve roots: ${JSON.stringify(solveRes.data)}`,
+        );
+
+        const factorRes = await ctrl.cas.factor({ latex: "x^2 - 9" });
+        assert(factorRes.ok && factorRes.data?.latex.includes("x-3"), `cas.factor failed: ${JSON.stringify(factorRes)}`);
+
+        const expandRes = await ctrl.cas.expand({ latex: "(x + 1)^3" });
+        assert(expandRes.ok && expandRes.data?.latex.includes("x^3"), `cas.expand failed: ${JSON.stringify(expandRes)}`);
+
+        const simpRes = await ctrl.cas.simplify({ latex: "\\frac{x^2 - 1}{x - 1}" });
+        assert(simpRes.ok && simpRes.data?.latex.includes("x+1"), `cas.simplify failed: ${JSON.stringify(simpRes)}`);
+
+        const diffRes = await ctrl.cas.differentiate({ latex: "x^3", variable: "x", plot: true, name: "df" });
+        assert(diffRes.ok && diffRes.data?.latex.includes("3"), `cas.differentiate failed: ${JSON.stringify(diffRes)}`);
+
+        const evalRes = await ctrl.cas.evaluate({ latex: "\\sin(\\pi/6) + 2^3" });
+        assert(evalRes.ok && Math.abs((evalRes.data?.numeric ?? 0) - 8.5) < 1e-6, `cas.evaluate failed: ${JSON.stringify(evalRes)}`);
+
+        const transparentSolve = await ctrl.objects.evalLatex("Solve\\left(x^2 - 2 = 0\\right)");
+        assert(transparentSolve.ok, `transparent Solve failed: ${JSON.stringify(transparentSolve.errors)}`);
+        const solveObj = transparentSolve.data?.objects?.[0];
+        assert(
+          Boolean(solveObj?.evaluatedValue && solveObj.evaluatedValue.includes("1.4142")),
+          `transparent Solve missing evaluatedValue: ${JSON.stringify(solveObj)}`,
+        );
+
+        return {
+          roots: solveRes.data.numericSolutions,
+          factored: factorRes.data.latex,
+          evaluated: evalRes.data.numeric,
+          transparentValue: solveObj.evaluatedValue,
+        };
+      });
+
+      return results;
+    },
+    { euclidianMode: EuclidianMode, expectedManifest: diskManifest },
+  );
+
+  for (const r of suiteReport) {
+    if (r.ok) {
+      console.log(`  PASS  ${r.name} (${r.ms}ms)`);
+    } else {
+      console.error(`  FAIL  ${r.name} (${r.ms}ms): ${r.error}`);
+    }
+  }
+
+  const failedTests = suiteReport.filter((r) => !r.ok);
+  const failures = [
+    ...failedTests.map((t) => `${t.name}: ${t.error}`),
+    ...consoleErrors.map((e) => `Console error: ${e}`),
+    ...pageErrors.map((e) => `Page error: ${e}`),
+  ];
+
+  console.log(`\nBridge contract suite: ${suiteReport.length - failedTests.length}/${suiteReport.length} passed.`);
+
+  if (failures.length > 0) {
+    console.error("\nBRIDGE CONTRACT TESTS FAILED:\n" + failures.map((f) => `  - ${f}`).join("\n"));
+    process.exit(1);
+  }
+  console.log("ALL BRIDGE CONTRACT TESTS PASSED!");
+} finally {
+  if (browser) await browser.close();
+  server.kill("SIGTERM");
+}

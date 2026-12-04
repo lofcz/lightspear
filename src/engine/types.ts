@@ -1,5 +1,6 @@
 /**
- * EuclidianView tool mode constants (EuclidianConstants.java).
+ * EuclidianView tool mode constants verified directly against
+ * upstream EuclidianConstants.java.
  */
 export const EuclidianMode = {
   MOVE: 0,
@@ -20,20 +21,24 @@ export const EuclidianMode = {
   TEXT: 17,
   RAY: 18,
   MIDPOINT: 19,
-  MIRROR_AT_LINE: 22,
-  MIRROR_AT_POINT: 23,
-  SLIDER: 32,
+  SLIDER: 25,
+  MIRROR_AT_POINT: 29,
+  MIRROR_AT_LINE: 30,
+  TRANSLATE_BY_VECTOR: 31,
+  ROTATE_BY_ANGLE: 32,
   CIRCLE_POINT_RADIUS: 34,
   ANGLE: 36,
   DISTANCE: 38,
   TRANSLATE_VIEW: 40,
   ZOOM_IN: 41,
   ZOOM_OUT: 42,
-  REGULAR_POLYGON: 46,
-  COMPASSES: 48,
-  AREA: 50,
-  SLOPE: 51,
+  AREA: 49,
+  SLOPE: 50,
+  REGULAR_POLYGON: 51,
+  COMPASSES: 53,
   FREEHAND_SHAPE: 73,
+  EXTREMUM: 75,
+  ROOTS: 76,
 } as const;
 
 export type EuclidianModeValue = (typeof EuclidianMode)[keyof typeof EuclidianMode];

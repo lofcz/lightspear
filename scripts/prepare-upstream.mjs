@@ -208,7 +208,55 @@ function applyEuplPatches() {
     "app.doSetLanguage(preferredTag, false);",
   );
 
-  // 5. Enable Java 17 source level for GWT compiler in web-common (required by common Java 17 code)
+  // 5. Remove Giac (GPLv3) from WebSimple — use GeoGebra's built-in CASFactoryDummy
+  rmIfExists("source/web/web-common/src/main/java/org/geogebra/web/cas");
+  replaceText(
+    "source/web/web-common/build.gradle.kts",
+    "    api(libs.giac.gwt)\n",
+    "",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/WebSimple.gwt.xml",
+    "  <inherits name='fr.grenoble.ujf.Giac'/>\n",
+    "",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/WebSimple.gwt.xml",
+    "  <source path='cas/giac'/>\n",
+    "",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/simple/WebSimple.java",
+    "import org.geogebra.web.cas.giac.CASFactoryW;",
+    "import org.geogebra.common.factories.CASFactory;",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/simple/WebSimple.java",
+    "GeoGebraFrameSimple.main(geoGebraMobileTags, new CASFactoryW());",
+    "GeoGebraFrameSimple.main(geoGebraMobileTags, CASFactory.getPrototype());",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/simple/WebSimple.java",
+    "AttributeProvider.as(el), callback, new CASFactoryW());",
+    "AttributeProvider.as(el), callback, CASFactory.getPrototype());",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/AsyncModule.java",
+    "import org.geogebra.web.cas.giac.CASgiacW;\n",
+    "",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/AsyncModule.java",
+    "GIAC(RunAsyncCode.runAsyncCode(CASgiacW.class));",
+    "GIAC(null);",
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/AsyncModule.java",
+    "if (!asyncCode.isLoaded()",
+    "if (asyncCode != null && !asyncCode.isLoaded()",
+  );
+
+  // 6. Enable Java 17 source level for GWT compiler in web-common (required by common Java 17 code)
   replaceText(
     "source/web/web-common/build.gradle.kts",
     'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n}',

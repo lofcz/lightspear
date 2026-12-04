@@ -42,6 +42,7 @@ const en: BaseTranslation = {
     showLabel: 'Show label',
     labelCaption: 'Label',
     labelPlaceholder: 'Custom label…',
+    lockObject: 'Lock object',
   },
   settings: {
     title: 'Graph Settings',
@@ -50,6 +51,7 @@ const en: BaseTranslation = {
     xAxis: 'X-Axis',
     yAxis: 'Y-Axis',
     resetView: 'Reset view',
+    fitObjects: 'Fit to objects',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
     exportGgb: 'Export .ggb',
@@ -142,6 +144,38 @@ const en: BaseTranslation = {
     reflect: {
       label: 'Reflect',
       hint: 'Select object to reflect, then mirror line',
+    },
+    extremum: {
+      label: 'Extremum',
+      hint: 'Click a function to mark its local minima and maxima',
+    },
+    roots: {
+      label: 'Roots',
+      hint: 'Click a function to find its x-intercepts',
+    },
+    tangent: {
+      label: 'Tangent',
+      hint: 'Select a point and a circle or function',
+    },
+    circle3: {
+      label: 'Circle (3 pts)',
+      hint: 'Select three points on the circle',
+    },
+    regularPolygon: {
+      label: 'Regular Polygon',
+      hint: 'Select two points, then enter vertex count',
+    },
+    slope: {
+      label: 'Slope',
+      hint: 'Select a line or segment to measure its slope',
+    },
+    reflectPoint: {
+      label: 'Reflect (Point)',
+      hint: 'Select an object, then the center point',
+    },
+    translateVector: {
+      label: 'Translate',
+      hint: 'Select an object, then a translation vector',
     },
   },
   presets: {

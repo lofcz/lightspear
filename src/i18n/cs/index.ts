@@ -42,6 +42,7 @@ const cs: Translation = {
     showLabel: 'Zobrazit popisek',
     labelCaption: 'Popisek',
     labelPlaceholder: 'Vlastní popisek…',
+    lockObject: 'Zamknout objekt',
   },
   settings: {
     title: 'Nastavení grafu',
@@ -50,6 +51,7 @@ const cs: Translation = {
     xAxis: 'Osa x',
     yAxis: 'Osa y',
     resetView: 'Obnovit pohled',
+    fitObjects: 'Přizpůsobit objektům',
     zoomIn: 'Přiblížit',
     zoomOut: 'Oddálit',
     exportGgb: 'Exportovat .ggb',
@@ -142,6 +144,38 @@ const cs: Translation = {
     reflect: {
       label: 'Osová souměrnost',
       hint: 'Vyberte objekt k zobrazení a poté osu souměrnosti',
+    },
+    extremum: {
+      label: 'Extrémy',
+      hint: 'Kliknutím na funkci vyznačíte lokální minima a maxima',
+    },
+    roots: {
+      label: 'Kořeny',
+      hint: 'Kliknutím na funkci najdete průsečíky s osou x',
+    },
+    tangent: {
+      label: 'Tečna',
+      hint: 'Vyberte bod a kružnici nebo funkci',
+    },
+    circle3: {
+      label: 'Kružnice (3 body)',
+      hint: 'Vyberte tři body na kružnici',
+    },
+    regularPolygon: {
+      label: 'Pravidelný mnohoúhelník',
+      hint: 'Vyberte dva body a zadejte počet vrcholů',
+    },
+    slope: {
+      label: 'Směrnice',
+      hint: 'Vyberte přímku nebo úsečku pro zobrazení směrnice',
+    },
+    reflectPoint: {
+      label: 'Středová souměrnost',
+      hint: 'Vyberte objekt a poté střed souměrnosti',
+    },
+    translateVector: {
+      label: 'Posunutí vektorem',
+      hint: 'Vyberte objekt a poté vektor posunutí',
     },
   },
   presets: {

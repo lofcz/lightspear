@@ -1,57 +1,67 @@
-import type React from "react";
+import React from "react";
 import { EuclidianMode } from "../../engine/types";
 import type { GeometryToolGlyphProps, GeometryToolModule } from "./types";
 
-const ACCENT = "#16a34a";
+const ACCENT = "#388c46";
 
-const VectorGlyph: React.FC<GeometryToolGlyphProps> = ({
-  active = false,
-  size = 20,
-}) => {
-  const ink = active ? ACCENT : "#334155";
+const VectorGlyph: React.FC<GeometryToolGlyphProps> = React.memo(
+  ({ active = false, size = 20 }) => {
+    const ink = active ? ACCENT : "#334155";
 
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden="true"
-    >
-      {/* Interactive origin halo */}
-      <circle
-        cx={4.5}
-        cy={15.5}
-        r={active ? 3.8 : 3.2}
-        fill={ACCENT}
-        fillOpacity={active ? 0.22 : 0.14}
-      />
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 20 20"
+        fill="none"
+        aria-hidden="true"
+      >
+        {/* Interactive origin halo */}
+        <circle
+          cx={5}
+          cy={15}
+          r={active ? 4 : 3.5}
+          fill={ACCENT}
+          fillOpacity={active ? 0.24 : 0.14}
+        />
 
-      {/* Bold smooth vector shaft */}
-      <line
-        x1={4.5}
-        y1={15.5}
-        x2={13}
-        y2={7}
-        stroke={ink}
-        strokeWidth={1.8}
-        strokeLinecap="round"
-      />
+        {/* Smooth thick vector shaft */}
+        <line
+          x1={5}
+          y1={15}
+          x2={13.5}
+          y2={6.5}
+          stroke={ink}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
 
-      {/* Filled triangular arrowhead at top-right */}
-      <path
-        d="M16.25 3.75L10.75 5.75L14.25 9.25Z"
-        fill={ACCENT}
-        stroke={ACCENT}
-        strokeWidth={1.2}
-        strokeLinejoin="round"
-      />
+        {/* Sharp filled triangular arrowhead */}
+        <path
+          d="M16.75 3.25L11.4 4.9L15.1 8.6Z"
+          fill={ACCENT}
+          stroke={ACCENT}
+          strokeWidth={1}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
 
-      {/* Origin anchor dot */}
-      <circle cx={4.5} cy={15.5} r={2.1} fill={ACCENT} />
-    </svg>
-  );
-};
+        {/* Origin anchor dot with crisp white knockout */}
+        <circle
+          cx={5}
+          cy={15}
+          r={2.2}
+          fill={ACCENT}
+          stroke="#ffffff"
+          strokeWidth={1.2}
+        />
+      </svg>
+    );
+  },
+);
+
+VectorGlyph.displayName = "VectorGlyph";
 
 export const vectorTool: GeometryToolModule = {
   id: "vector",
@@ -62,5 +72,6 @@ export const vectorTool: GeometryToolModule = {
   accent: ACCENT,
   steps: 2,
   cursor: "crosshair",
+  targetKind: "canvas",
   Glyph: VectorGlyph,
 };

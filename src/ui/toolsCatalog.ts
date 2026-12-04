@@ -1,18 +1,6 @@
 import type { LightspearAgentCommand } from "../bridge/types";
 
-export {
-  ALL_TOOLS,
-  PRIMARY_TOOLBAR_TOOLS,
-  TOOL_GROUPS,
-  findToolByMode,
-  findToolByShortcut,
-} from "./tools";
-export type {
-  GeometryToolGlyphProps,
-  GeometryToolModule,
-  ToolGroupId,
-  ToolI18nKey,
-} from "./tools";
+export * from "./tools";
 
 export const DESMOS_COLORS: string[] = [
   "#2d70b3",
@@ -38,7 +26,10 @@ export const DEMO_PRESETS: DemoPreset[] = [
     i18nKey: "quadratic",
     commands: [
       { type: "scene.clear" },
-      { type: "view.setBounds", payload: { xmin: -8, xmax: 8, ymin: -5, ymax: 7 } },
+      {
+        type: "view.setBounds",
+        payload: { xmin: -8, xmax: 8, ymin: -4.5, ymax: 5.5, lockAspect: true },
+      },
       { type: "sliders.create", payload: { name: "a", min: -3, max: 3, step: 0.1, value: 0.6 } },
       { type: "sliders.create", payload: { name: "h", min: -5, max: 5, step: 0.1, value: 1 } },
       { type: "sliders.create", payload: { name: "k", min: -4, max: 4, step: 0.1, value: -1.5 } },
@@ -67,7 +58,10 @@ export const DEMO_PRESETS: DemoPreset[] = [
     i18nKey: "circumcircle",
     commands: [
       { type: "scene.clear" },
-      { type: "view.setBounds", payload: { xmin: -7, xmax: 7, ymin: -5, ymax: 6 } },
+      {
+        type: "view.setBounds",
+        payload: { xmin: -8, xmax: 8, ymin: -4.5, ymax: 5.5, lockAspect: true },
+      },
       {
         type: "objects.eval",
         payload: { commands: ["A = (-3, -1)", "B = (3, -1)", "C = (0.5, 3.5)"] },
@@ -106,17 +100,20 @@ export const DEMO_PRESETS: DemoPreset[] = [
     i18nKey: "unitCircle",
     commands: [
       { type: "scene.clear" },
-      { type: "view.setBounds", payload: { xmin: -2.2, xmax: 4.5, ymin: -1.8, ymax: 1.8 } },
+      {
+        type: "view.setBounds",
+        payload: { xmin: -1.8, xmax: 4.6, ymin: -2, ymax: 2, lockAspect: true },
+      },
       { type: "sliders.create", payload: { name: "t", min: 0, max: 6.28, step: 0.05, value: 0.85 } },
       { type: "objects.eval", payload: { command: "c = Circle((0, 0), 1)" } },
       { type: "objects.eval", payload: { command: "P = (cos(t), sin(t))" } },
-      { type: "objects.eval", payload: { command: "Px = (cos(t), 0)" } },
+      { type: "objects.eval", payload: { command: "Q = (cos(t), 0)" } },
       { type: "objects.eval", payload: { command: "r = Segment((0, 0), P)" } },
-      { type: "objects.eval", payload: { command: "sinSeg = Segment(Px, P)" } },
-      { type: "objects.eval", payload: { command: "cosSeg = Segment((0, 0), Px)" } },
+      { type: "objects.eval", payload: { command: "s = Segment(Q, P)" } },
+      { type: "objects.eval", payload: { command: "b = Segment((0, 0), Q)" } },
       {
         type: "objects.eval",
-        payload: { command: "wave(x) = If(x >= 1.2 && x <= 4.2, sin(2 (x - 1.2)))" },
+        payload: { command: "f(x) = If(x >= 1.2 && x <= 4.2, sin(2 (x - 1.2)))" },
       },
       {
         type: "objects.update",
@@ -128,11 +125,11 @@ export const DEMO_PRESETS: DemoPreset[] = [
       },
       {
         type: "objects.update",
-        payload: { name: "sinSeg", patch: { color: "#c74440", lineThickness: 4 } },
+        payload: { name: "s", patch: { color: "#c74440", lineThickness: 4 } },
       },
       {
         type: "objects.update",
-        payload: { name: "cosSeg", patch: { color: "#2d70b3", lineThickness: 4 } },
+        payload: { name: "b", patch: { color: "#2d70b3", lineThickness: 4 } },
       },
       {
         type: "objects.update",
@@ -140,7 +137,7 @@ export const DEMO_PRESETS: DemoPreset[] = [
       },
       {
         type: "objects.update",
-        payload: { name: "wave", patch: { color: "#6042a6", lineThickness: 3 } },
+        payload: { name: "f", patch: { color: "#6042a6", lineThickness: 3 } },
       },
     ],
   },
@@ -149,7 +146,10 @@ export const DEMO_PRESETS: DemoPreset[] = [
     i18nKey: "blank",
     commands: [
       { type: "scene.clear" },
-      { type: "view.setBounds", payload: { xmin: -10, xmax: 10, ymin: -6, ymax: 6 } },
+      {
+        type: "view.setBounds",
+        payload: { xmin: -8, xmax: 8, ymin: -5, ymax: 5, lockAspect: true },
+      },
     ],
   },
 ];
