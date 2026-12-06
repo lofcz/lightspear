@@ -59,6 +59,8 @@ export interface CasSolveResult {
   solutionJsons: MathJsonExpression[];
   displaySolutions: string[];
   numericSolutions: number[];
+  /** True when the input had no unknown variables and was evaluated directly (e.g. `solve(2 + 2)` -> `4`) */
+  isScalarEvaluation?: boolean;
 }
 
 export interface CasDifferentiateResult {
@@ -323,8 +325,70 @@ export async function casSolve(
 ): Promise<CasSolveResult> {
   const ce = await getComputeEngine();
   const parsedRaw = parseWithSceneFunctions(ce, latex, ctx);
+
+  // If the user typed a constant expression without unknowns (e.g. `solve(2 + 2)`, `solve(sin(pi/6))`,
+  // or `solve(a + h)` where all symbols are known scene sliders) and did not specify an explicit variable,
+  // evaluate it directly instead of returning empty set ∅.
+  const hasExplicitVar = typeof variable === "string" && variable.trim().length > 0;
+  const rawHead =
+    Array.isArray(parsedRaw.json) && typeof parsedRaw.json[0] === "string"
+      ? parsedRaw.json[0]
+      : null;
+  const allUnknownsAreSceneNumbers =
+    !hasExplicitVar &&
+    rawHead !== "Equal" &&
+    parsedRaw.unknowns.length > 0 &&
+    Boolean(ctx?.numbers) &&
+    parsedRaw.unknowns.every((u) => typeof ctx?.numbers?.[u] === "number");
   const targetVar = detectSolveVariable(parsedRaw, variable, ctx?.numbers);
-  const parsed = substituteSceneNumbers(parsedRaw, ctx?.numbers, targetVar);
+  const parsed = substituteSceneNumbers(
+    parsedRaw,
+    ctx?.numbers,
+    allUnknownsAreSceneNumbers ? undefined : targetVar,
+  );
+
+  if (!hasExplicitVar && parsed.unknowns.length === 0) {
+    const rawJson = parsed.json;
+    const head = Array.isArray(rawJson) && typeof rawJson[0] === "string" ? rawJson[0] : null;
+    if (head === "Equal") {
+      const truth = parsed.evaluate();
+      if (truth.json === "True") {
+        return {
+          input: latex,
+          variable: "",
+          solutions: ["\\text{true}"],
+          solutionJsons: ["True"],
+          displaySolutions: ["true"],
+          numericSolutions: [],
+          isScalarEvaluation: true,
+        };
+      }
+      return {
+        input: latex,
+        variable: "",
+        solutions: [],
+        solutionJsons: [],
+        displaySolutions: [],
+        numericSolutions: [],
+      };
+    }
+
+    const evaluated = parsed.evaluate();
+    const finalExpr = evaluated.isSame(parsed) ? parsed.simplify() : evaluated;
+    const evalJson = finalExpr.json;
+    const display = formatMathJsonForDisplay(evalJson);
+    const numeric = extractRealNumber(finalExpr);
+    return {
+      input: latex,
+      variable: "",
+      solutions: [finalExpr.latex],
+      solutionJsons: [evalJson],
+      displaySolutions: [display],
+      numericSolutions: numeric !== undefined ? [numeric] : [],
+      isScalarEvaluation: true,
+    };
+  }
+
   const raw = parsed.solve(targetVar);
 
   const rawExprs: Expression[] = [];

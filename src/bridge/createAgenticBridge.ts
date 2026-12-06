@@ -741,6 +741,13 @@ function formatCasSolvePill(res: CasSolveResult): string {
     return sym;
   });
 
+  if (res.isScalarEvaluation && symList.length === 1) {
+    if (numList.length === 1 && numList[0] !== symList[0]) {
+      return `${symList[0]} (≈ ${numList[0]})`;
+    }
+    return symList[0];
+  }
+
   const hasDistinctNumericApprox =
     numList.length > 0 &&
     (numList.length !== symList.length || numList.some((numStr, i) => numStr !== symList[i]));
@@ -1533,7 +1540,7 @@ export function createAgenticBridge(
       }
       const pill = formatCasSolvePill(solved);
       const listExpr =
-        solved.numericSolutions.length > 0
+        !solved.isScalarEvaluation && solved.numericSolutions.length > 0
           ? `{${solved.numericSolutions
               .map((r) => `(${Math.abs(r) < 1e-12 ? 0 : r}, 0)`)
               .join(", ")}}`

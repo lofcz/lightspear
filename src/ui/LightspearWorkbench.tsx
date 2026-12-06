@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from "react";
+import React, { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {
@@ -652,58 +652,98 @@ const KeypadToggleButton = memo(function KeypadToggleButton({
   );
 });
 
-const WorkbenchSidebar = memo(function WorkbenchSidebar() {
-  const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
-  const exprListRef = useRef<ExpressionListHandle | null>(null);
+const SIDEBAR_WIDTH_PX = 368;
+const SIDEBAR_MORPH_DURATION_MS = 420;
 
-  const handleFocusNewRow = useCallback(() => {
-    exprListRef.current?.focusNewRow();
-  }, []);
+/**
+ * Exact cubic-bezier(0.22, 1, 0.36, 1) ease-out curve (same motion language as
+ * sciobot-next's WORKSPACE_SPLIT_TRANSITION) solved via Newton-Raphson.
+ */
+function easeWorkspaceMorph(x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const x1 = 0.22;
+  const y1 = 1.0;
+  const x2 = 0.36;
+  const y2 = 1.0;
+  const ax = 3 * x1 - 3 * x2 + 1;
+  const bx = 3 * x2 - 6 * x1;
+  const cx = 3 * x1;
+  const ay = 3 * y1 - 3 * y2 + 1;
+  const by = 3 * y2 - 6 * y1;
+  const cy = 3 * y1;
+  let u = x;
+  for (let i = 0; i < 6; i++) {
+    const px = ((ax * u + bx) * u + cx) * u - x;
+    const dx = (3 * ax * u + 2 * bx) * u + cx;
+    if (Math.abs(px) < 1e-6 || Math.abs(dx) < 1e-6) break;
+    u -= px / dx;
+  }
+  u = Math.max(0, Math.min(1, u));
+  return ((ay * u + by) * u + cy) * u;
+}
 
-  if (sidebarCollapsed) return null;
+const WorkbenchSidebar = memo(
+  forwardRef<HTMLElement>(function WorkbenchSidebar(_props, ref) {
+    const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
+    const exprListRef = useRef<ExpressionListHandle | null>(null);
 
-  return (
-    <aside className="ls-sidebar">
-      <SidebarToolbar onAddExpression={handleFocusNewRow} />
-      <div className="ls-expr-scroll">
-        <ExpressionList ref={exprListRef} />
-      </div>
-      <KeypadToggleButton onFocusNewRow={handleFocusNewRow} />
-    </aside>
-  );
-});
+    const handleFocusNewRow = useCallback(() => {
+      exprListRef.current?.focusNewRow();
+    }, []);
+
+    return (
+      <aside
+        ref={ref}
+        className="ls-sidebar"
+        aria-hidden={sidebarCollapsed}
+        inert={sidebarCollapsed || undefined}
+      >
+        <SidebarToolbar onAddExpression={handleFocusNewRow} />
+        <div className="ls-expr-scroll">
+          <ExpressionList ref={exprListRef} />
+        </div>
+        <KeypadToggleButton onFocusNewRow={handleFocusNewRow} />
+      </aside>
+    );
+  }),
+);
 
 /* ============================================================================
  * Stage Overlays, Floating Canvas Controls & Active Tool Hint Pill
  * ========================================================================== */
 
-const ExpandSidebarButton = memo(function ExpandSidebarButton() {
-  const { LL } = useI18nContext();
-  const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
+const ExpandSidebarButton = memo(
+  forwardRef<HTMLButtonElement>(function ExpandSidebarButton(_props, ref) {
+    const { LL } = useI18nContext();
+    const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
 
-  if (!sidebarCollapsed) return null;
-
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger asChild>
-        <button
-          type="button"
-          className="ls-expand-sidebar-btn"
-          aria-label={LL.sidebar.showList()}
-          onClick={() => useLightspearStore.getState().setSidebarCollapsed(false)}
-        >
-          <ChevronsRight size={17} />
-        </button>
-      </Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content className="ls-tooltip" side="right" sideOffset={6}>
-          {LL.sidebar.showList()}
-          <Tooltip.Arrow className="ls-tooltip-arrow" />
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
-  );
-});
+    return (
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <button
+            ref={ref}
+            type="button"
+            className="ls-expand-sidebar-btn"
+            data-hidden={!sidebarCollapsed ? "true" : undefined}
+            aria-label={LL.sidebar.showList()}
+            aria-hidden={!sidebarCollapsed}
+            tabIndex={sidebarCollapsed ? 0 : -1}
+            onClick={() => useLightspearStore.getState().setSidebarCollapsed(false)}
+          >
+            <ChevronsRight size={17} />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="ls-tooltip" side="right" sideOffset={6}>
+            {LL.sidebar.showList()}
+            <Tooltip.Arrow className="ls-tooltip-arrow" />
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    );
+  }),
+);
 
 const CanvasStatusOverlay = memo(function CanvasStatusOverlay() {
   const { LL } = useI18nContext();
@@ -947,9 +987,151 @@ export function LightspearWorkbench({
   onLocaleChange,
 }: LightspearWorkbenchProps) {
   const { LL, setLocale: setI18nLocale } = useI18nContext();
+  const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
+  const expandBtnRef = useRef<HTMLButtonElement | null>(null);
+  const morphProgressRef = useRef(sidebarCollapsed ? 0 : 1);
+  const morphRafRef = useRef<number | null>(null);
+  const prevCollapsedRef = useRef(sidebarCollapsed);
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  // Smooth GPU-composited sidebar open/close morph (4-phase settle/unsettle like sciobot-next
+  // WorkspaceSplitShell: zero per-frame canvas reflow, pixel-locked left-edge viewport anchoring).
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    const sidebar = sidebarRef.current;
+    const stage = stageRef.current;
+    const expandBtn = expandBtnRef.current;
+    if (!workspace || !sidebar || !stage) return;
+
+    const toolbar = stage.querySelector<HTMLElement>(".ls-geo-toolbar");
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const applyMorphFrame = (t: number) => {
+      morphProgressRef.current = t;
+      const offsetX = (t - 1) * SIDEBAR_WIDTH_PX;
+      sidebar.style.transform = `translateX(${offsetX}px)`;
+      if (toolbar) {
+        toolbar.style.paddingLeft = `${10 + t * SIDEBAR_WIDTH_PX}px`;
+      }
+      if (expandBtn) {
+        const btnOpacity = Math.max(0, Math.min(1, 1 - t * 1.45));
+        const btnScale = 0.92 + 0.08 * btnOpacity;
+        const btnShift = -14 * t;
+        expandBtn.style.opacity = String(btnOpacity);
+        expandBtn.style.transform = `translateX(${btnShift}px) scale(${btnScale})`;
+        expandBtn.style.visibility = btnOpacity > 0.01 ? "visible" : "hidden";
+        expandBtn.style.pointerEvents = btnOpacity > 0.5 ? "auto" : "none";
+      }
+    };
+
+    const settleOpen = () => {
+      morphProgressRef.current = 1;
+      workspace.dataset.sidebarPhase = "open";
+      sidebar.style.transform = "";
+      sidebar.style.visibility = "";
+      if (toolbar) {
+        toolbar.style.paddingLeft = "";
+      }
+      if (expandBtn) {
+        expandBtn.style.opacity = "";
+        expandBtn.style.transform = "";
+        expandBtn.style.visibility = "";
+        expandBtn.style.pointerEvents = "";
+      }
+    };
+
+    const settleClosed = () => {
+      morphProgressRef.current = 0;
+      workspace.dataset.sidebarPhase = "closed";
+      sidebar.style.transform = `translateX(${-SIDEBAR_WIDTH_PX}px)`;
+      sidebar.style.visibility = "hidden";
+      if (toolbar) {
+        toolbar.style.paddingLeft = "";
+      }
+      if (expandBtn) {
+        expandBtn.style.opacity = "1";
+        expandBtn.style.transform = "none";
+        expandBtn.style.visibility = "visible";
+        expandBtn.style.pointerEvents = "auto";
+      }
+    };
+
+    // Initial mount: set settled phase without animating
+    if (!workspace.dataset.sidebarPhase) {
+      prevCollapsedRef.current = sidebarCollapsed;
+      if (sidebarCollapsed) {
+        settleClosed();
+      } else {
+        settleOpen();
+      }
+      return;
+    }
+
+    if (prevCollapsedRef.current === sidebarCollapsed) return;
+    prevCollapsedRef.current = sidebarCollapsed;
+
+    if (morphRafRef.current !== null) {
+      window.cancelAnimationFrame(morphRafRef.current);
+      morphRafRef.current = null;
+    }
+
+    if (reducedMotion) {
+      if (sidebarCollapsed) {
+        settleClosed();
+      } else {
+        settleOpen();
+      }
+      return;
+    }
+
+    const fromT = morphProgressRef.current;
+    const toT = sidebarCollapsed ? 0 : 1;
+    const distance = Math.abs(toT - fromT);
+    const duration = Math.max(120, SIDEBAR_MORPH_DURATION_MS * distance);
+
+    // Unsettle sidebar to absolute overlay before frame 1:
+    // - On close: stage widens ONCE to full width with pixel-locked coordinates, then sidebar slides out.
+    // - On open: stage stays full width while sidebar slides in, then settles cleanly to flex on complete.
+    workspace.dataset.sidebarPhase = sidebarCollapsed ? "closing" : "opening";
+    sidebar.style.visibility = "visible";
+    applyMorphFrame(fromT);
+
+    const startTs = performance.now();
+    const tick = (now: number) => {
+      const raw = Math.min(1, Math.max(0, (now - startTs) / duration));
+      const eased = easeWorkspaceMorph(raw);
+      const currentT = fromT + (toT - fromT) * eased;
+      applyMorphFrame(currentT);
+
+      if (raw < 1) {
+        morphRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        morphRafRef.current = null;
+        if (toT === 1) {
+          settleOpen();
+        } else {
+          settleClosed();
+        }
+      }
+    };
+
+    morphRafRef.current = window.requestAnimationFrame(tick);
+
+    return () => {
+      if (morphRafRef.current !== null) {
+        window.cancelAnimationFrame(morphRafRef.current);
+        morphRafRef.current = null;
+      }
+    };
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     setI18nLocale(locale);
@@ -1133,20 +1315,21 @@ export function LightspearWorkbench({
       />
 
       <div
+        ref={workspaceRef}
         className="ls-workspace"
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <WorkbenchSidebar />
+        <WorkbenchSidebar ref={sidebarRef} />
 
-        <main className="ls-stage">
+        <main ref={stageRef} className="ls-stage">
           <GeometryToolbar />
 
           <div className="ls-canvas-wrap">
             <CanvasHost assetBaseUrl={assetBaseUrl} />
-            <ExpandSidebarButton />
+            <ExpandSidebarButton ref={expandBtnRef} />
             <CanvasStatusOverlay />
             <ImportErrorToast />
             <CanvasFloatingControls

@@ -321,6 +321,7 @@ export interface LightspearCasSolveResult {
   numericSolutions: number[];
   solutionJsons?: unknown[];
   displaySolutions?: string[];
+  isScalarEvaluation?: boolean;
   plottedLabels?: string[];
   objects?: LightspearSceneObject[];
 }

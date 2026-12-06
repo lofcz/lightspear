@@ -209,8 +209,29 @@ input {
   flex-direction: column;
   min-height: 0;
   position: relative;
-  z-index: 15;
+  z-index: 22;
   box-shadow: 1px 0 8px rgba(15, 23, 42, 0.04);
+}
+
+/* Smooth GPU-composited sidebar morph phases (mirrors sciobot-next WorkspaceSplitShell) */
+.ls-workspace[data-sidebar-phase="closing"] .ls-sidebar,
+.ls-workspace[data-sidebar-phase="closed"] .ls-sidebar,
+.ls-workspace[data-sidebar-phase="opening"] .ls-sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 368px;
+  will-change: transform;
+  box-shadow: 6px 0 24px rgba(15, 23, 42, 0.12), 1px 0 4px rgba(15, 23, 42, 0.06);
+}
+
+.ls-workspace[data-sidebar-phase="closed"] .ls-sidebar {
+  transform: translateX(-368px);
+  visibility: hidden;
+  pointer-events: none;
+  box-shadow: none;
+  will-change: auto;
 }
 
 .ls-sidebar-toolbar {
@@ -666,8 +687,8 @@ input {
 .ls-canvas-host {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
+  width: 100% !important;
+  height: 100% !important;
   background: #ffffff;
   overflow: hidden;
 }
@@ -764,7 +785,14 @@ input {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  will-change: transform, opacity;
   transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.ls-expand-sidebar-btn[data-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
 }
 
 .ls-expand-sidebar-btn:hover {
