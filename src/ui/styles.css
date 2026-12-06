@@ -881,6 +881,157 @@ input {
   text-overflow: ellipsis;
 }
 
+.ls-tool-hint-custom-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.ls-geo-custom-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  border-radius: 3px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.ls-geo-custom-fallback {
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.ls-geo-group-trigger.active .ls-geo-custom-fallback,
+.ls-dropdown-item.active .ls-geo-custom-fallback,
+.ls-tool-hint-pill .ls-geo-custom-fallback {
+  color: var(--ls-accent);
+}
+
+/* File Drop Overlay */
+
+.ls-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(234, 242, 255, 0.72);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+  animation: ls-fade-in 110ms ease-out;
+}
+
+.ls-drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 32px;
+  border-radius: 14px;
+  border: 2px dashed var(--ls-accent);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: var(--ls-shadow-lg);
+  color: var(--ls-text);
+  text-align: center;
+  max-width: 380px;
+}
+
+.ls-drop-overlay-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--ls-accent-soft);
+  color: var(--ls-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ls-drop-overlay-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text);
+  line-height: 1.35;
+}
+
+/* Inline Import Error Toast */
+
+.ls-import-toast {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(460px, calc(100% - 112px));
+  padding: 7px 10px 7px 12px;
+  border-radius: 999px;
+  border: 1px solid #fecaca;
+  background: rgba(254, 242, 242, 0.97);
+  color: #991b1b;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--ls-shadow-md);
+  backdrop-filter: blur(6px);
+  animation: ls-fade-in 120ms ease-out;
+}
+
+.ls-import-toast-icon {
+  flex-shrink: 0;
+  color: var(--ls-danger);
+}
+
+.ls-import-toast-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-import-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #991b1b;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease;
+}
+
+.ls-import-toast-close:hover {
+  background: rgba(153, 27, 27, 0.1);
+}
+
+.ls-import-toast-close:focus-visible {
+  outline: 2px solid var(--ls-danger);
+  outline-offset: 1px;
+}
+
+.ls-sr-only-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ==========================================================================
    Radix Tooltips & Dropdown Menus
    ========================================================================== */

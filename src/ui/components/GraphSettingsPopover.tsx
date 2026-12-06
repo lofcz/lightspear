@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import * as Switch from "@radix-ui/react-switch";
-import { Camera, Download, Maximize2, RotateCcw } from "lucide-react";
+import { Camera, Download, Maximize2, RotateCcw, Upload } from "lucide-react";
 import { useI18nContext } from "../../i18n/i18n-react";
 import {
   useLightspearStore,
@@ -10,6 +10,7 @@ import {
 import "./components.css";
 
 export interface GraphSettingsPopoverProps {
+  onImportFile: () => void;
   onExportGgb: () => void;
   onExportPng: () => void;
   children: React.ReactNode;
@@ -29,12 +30,14 @@ function parseFiniteBound(raw: string): number | null {
 }
 
 interface GraphSettingsPanelProps {
+  onImportFile: () => void;
   onExportGgb: () => void;
   onExportPng: () => void;
   onClose: () => void;
 }
 
 const GraphSettingsPanel = React.memo(function GraphSettingsPanel({
+  onImportFile,
   onExportGgb,
   onExportPng,
   onClose,
@@ -377,6 +380,19 @@ const GraphSettingsPanel = React.memo(function GraphSettingsPanel({
             <span>{LL.settings.fitObjects()}</span>
           </button>
         </div>
+        <div className="ls-settings-import-row">
+          <button
+            type="button"
+            className="ls-settings-action-btn"
+            onClick={() => {
+              onImportFile();
+              onClose();
+            }}
+          >
+            <Upload size={13} strokeWidth={2} />
+            <span>{LL.settings.importFile()}</span>
+          </button>
+        </div>
         <div className="ls-settings-export-row">
           <button
             type="button"
@@ -407,6 +423,7 @@ const GraphSettingsPanel = React.memo(function GraphSettingsPanel({
 });
 
 export const GraphSettingsPopover = React.memo(function GraphSettingsPopover({
+  onImportFile,
   onExportGgb,
   onExportPng,
   children,
@@ -437,6 +454,7 @@ export const GraphSettingsPopover = React.memo(function GraphSettingsPopover({
           }}
         >
           <GraphSettingsPanel
+            onImportFile={onImportFile}
             onExportGgb={onExportGgb}
             onExportPng={onExportPng}
             onClose={handleClose}

@@ -6,6 +6,7 @@ import type {
   LightspearAxesVisible,
   LightspearCommandResult,
   LightspearController,
+  LightspearMacroTool,
   LightspearObjectPatch,
   LightspearSceneObject,
   LightspearSceneSnapshot,
@@ -37,6 +38,7 @@ export interface LightspearState {
   sceneVersion: number;
   objectOrder: string[];
   objectsByName: Record<string, LightspearSceneObject>;
+  macros: LightspearMacroTool[];
   activeMode: number;
   bounds: LightspearViewBounds;
   gridVisible: boolean;
@@ -54,6 +56,7 @@ export interface LightspearState {
   activeRowName: string | null;
   keypadOpen: boolean;
   evalError: string | null;
+  importError: string | null;
 
   // Actions
   setLoading: () => void;
@@ -94,6 +97,14 @@ export interface LightspearState {
   zoom: (factor: number) => Promise<void>;
   resetView: () => Promise<void>;
   fitObjects: () => Promise<void>;
+  importFile: (
+    file: File,
+  ) => Promise<{
+    ok: boolean;
+    kind?: "ggb" | "ggt";
+    error?: string;
+    errorCode?: "unsupported" | "engine_not_ready" | "import_failed";
+  }>;
 
   // UI setters
   setCustomTitle: (title: string | null) => void;
@@ -105,6 +116,7 @@ export interface LightspearState {
   setActiveRowName: (name: string | null) => void;
   setKeypadOpen: (open: boolean) => void;
   setEvalError: (err: string | null) => void;
+  setImportError: (err: string | null) => void;
 }
 
 const DEFAULT_BOUNDS: LightspearViewBounds = { xmin: -10, xmax: 10, ymin: -6, ymax: 6 };
@@ -144,6 +156,42 @@ function isEmptyDraftRow(row: ExpressionRowItem | undefined): boolean {
   return Boolean(
     row && row.objectName === null && row.draftLatex.trim() === "" && row.error === null,
   );
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function extractFilenameStem(filename: string): string {
+  return filename.replace(/\.(ggb|ggt|xml)$/i, "").trim();
+}
+
+function shallowEqualMacros(a: LightspearMacroTool[], b: LightspearMacroTool[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.index !== y.index ||
+      x.mode !== y.mode ||
+      x.cmdName !== y.cmdName ||
+      x.toolName !== y.toolName ||
+      x.toolHelp !== y.toolHelp ||
+      x.showInToolBar !== y.showInToolBar ||
+      x.iconFile !== y.iconFile ||
+      x.iconDataUrl !== y.iconDataUrl
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function shallowEqualObject(a: LightspearSceneObject | undefined, b: LightspearSceneObject): boolean {
@@ -318,6 +366,11 @@ export const useLightspearStore = create<LightspearState>()(
             draft.objectsByName[obj.name] = obj;
           }
         }
+        const nextMacros = snap.macros ?? [];
+        if (!shallowEqualMacros(draft.macros, nextMacros)) {
+          draft.macros = nextMacros;
+        }
+
         if (draft.activeRowName && !nextSet.has(draft.activeRowName)) {
           draft.activeRowName = null;
         }
@@ -456,6 +509,7 @@ export const useLightspearStore = create<LightspearState>()(
       sceneVersion: 0,
       objectOrder: [],
       objectsByName: {},
+      macros: [],
       activeMode: EuclidianMode.MOVE,
       bounds: DEFAULT_BOUNDS,
       gridVisible: true,
@@ -471,6 +525,7 @@ export const useLightspearStore = create<LightspearState>()(
       activeRowName: null,
       keypadOpen: false,
       evalError: null,
+      importError: null,
 
       setLoading: () =>
         set((d) => {
@@ -499,9 +554,11 @@ export const useLightspearStore = create<LightspearState>()(
           d.controller = null;
           d.objectOrder = [];
           d.objectsByName = {};
+          d.macros = [];
           d.rows = [createDraftRow()];
           d.activeRowId = null;
           d.activeRowName = null;
+          d.importError = null;
         });
       },
 
@@ -968,6 +1025,105 @@ export const useLightspearStore = create<LightspearState>()(
         }
       },
 
+      importFile: async (file) => {
+        const ctrl = get().controller;
+        if (!ctrl) {
+          const error = "Engine is not ready";
+          set((d) => {
+            d.importError = error;
+          });
+          return { ok: false, error, errorCode: "engine_not_ready" };
+        }
+
+        const lowerName = file.name.toLowerCase();
+        const isGgt = lowerName.endsWith(".ggt");
+        const isGgb = lowerName.endsWith(".ggb");
+        const isXml = lowerName.endsWith(".xml");
+
+        if (!isGgt && !isGgb && !isXml) {
+          const error = "Unsupported file type. Use .ggb, .ggt, or .xml.";
+          set((d) => {
+            d.importError = error;
+          });
+          return { ok: false, error, errorCode: "unsupported" };
+        }
+
+        set((d) => {
+          d.importError = null;
+        });
+
+        try {
+          if (isGgt) {
+            const base64 = arrayBufferToBase64(await file.arrayBuffer());
+            const res = await ctrl.io.importGgt(base64);
+            if (!res.ok) {
+              const error = res.errors?.[0]?.message ?? "Could not import .ggt tool";
+              set((d) => {
+                d.importError = error;
+              });
+              return { ok: false, error, errorCode: "import_failed" };
+            }
+            applySnapshot(ctrl.getState());
+            return { ok: true, kind: "ggt" };
+          }
+
+          if (isXml) {
+            const xmlText = await file.text();
+            const res = await ctrl.io.importXml(xmlText);
+            if (!res.ok) {
+              const error = res.errors?.[0]?.message ?? "Could not import XML file";
+              set((d) => {
+                d.importError = error;
+              });
+              return { ok: false, error, errorCode: "import_failed" };
+            }
+            const stem = extractFilenameStem(file.name);
+            set((d) => {
+              d.activePresetId = null;
+              d.customTitle = stem || null;
+              d.evalError = null;
+              d.importError = null;
+              d.editListMode = false;
+              d.activeRowId = null;
+              d.activeRowName = null;
+              d.rows = [createDraftRow()];
+            });
+            applySnapshot(ctrl.getState());
+            return { ok: true, kind: "ggb" };
+          }
+
+          // .ggb (also auto-handles misnamed .ggt inside controller.io.importGgb)
+          const base64 = arrayBufferToBase64(await file.arrayBuffer());
+          const res = await ctrl.io.importGgb(base64);
+          if (!res.ok) {
+            const error = res.errors?.[0]?.message ?? "Could not import .ggb file";
+            set((d) => {
+              d.importError = error;
+            });
+            return { ok: false, error, errorCode: "import_failed" };
+          }
+          const stem = extractFilenameStem(file.name);
+          set((d) => {
+            d.activePresetId = null;
+            d.customTitle = stem || null;
+            d.evalError = null;
+            d.importError = null;
+            d.editListMode = false;
+            d.activeRowId = null;
+            d.activeRowName = null;
+            d.rows = [createDraftRow()];
+          });
+          applySnapshot(ctrl.getState());
+          return { ok: true, kind: "ggb" };
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          set((d) => {
+            d.importError = error;
+          });
+          return { ok: false, error, errorCode: "import_failed" };
+        }
+      },
+
       setCustomTitle: (title) =>
         set((d) => {
           d.customTitle = title;
@@ -1015,6 +1171,10 @@ export const useLightspearStore = create<LightspearState>()(
         set((d) => {
           d.evalError = err;
         }),
+      setImportError: (err) =>
+        set((d) => {
+          d.importError = err;
+        }),
     };
   }),
 );
@@ -1022,6 +1182,8 @@ export const useLightspearStore = create<LightspearState>()(
 // Fine-grained atomic selector hooks to prevent unnecessary re-renders
 export const useObjectOrder = () => useLightspearStore((s) => s.objectOrder);
 export const useSceneObject = (name: string) => useLightspearStore((s) => s.objectsByName[name]);
+export const useMacros = () => useLightspearStore((s) => s.macros);
+export const useImportError = () => useLightspearStore((s) => s.importError);
 export const useExpressionRows = () => useLightspearStore((s) => s.rows);
 export const useExpressionRowIds = () =>
   useLightspearStore(useShallow((s) => s.rows.map((r) => r.id)));

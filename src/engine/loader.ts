@@ -1,3 +1,4 @@
+import { parseEuclidianViewXml } from "../bridge/xmlUtils";
 import type { EngineMountOptions, GgbApi, MountedEngine } from "./types";
 
 export type WebSimpleMountOptions = EngineMountOptions & {
@@ -11,11 +12,6 @@ interface ViewportState {
 }
 
 const DEFAULT_SCALE = 50;
-
-function getXmlAttr(attrs: string, name: string): string | undefined {
-  const match = attrs.match(new RegExp(`\\b${name}=["']([^"']*)["']`));
-  return match ? match[1] : undefined;
-}
 
 /**
  * Reads the current EuclidianView world center `(cx, cy)` and unified 1:1 scale
@@ -34,47 +30,18 @@ function readViewportState(
   }
   if (!xml) return null;
 
-  const evMatch = xml.match(/<euclidianView\b[^>]*>([\s\S]*?)<\/euclidianView>/);
-  const scope = evMatch ? evMatch[1] : xml;
+  const parsed = parseEuclidianViewXml(xml, { fallbackWidth, fallbackHeight });
+  if (!parsed.coordSystem) return null;
 
-  const coordMatch = scope.match(/<coordSystem\b([^>]*)\/?>/);
-  if (!coordMatch) return null;
-
-  const sizeMatch = scope.match(/<size\b([^>]*)\/?>/);
-  const xmlWidth = sizeMatch ? Number(getXmlAttr(sizeMatch[1], "width")) : NaN;
-  const xmlHeight = sizeMatch ? Number(getXmlAttr(sizeMatch[1], "height")) : NaN;
-  const width = Number.isFinite(xmlWidth) && xmlWidth > 0 ? xmlWidth : fallbackWidth;
-  const height = Number.isFinite(xmlHeight) && xmlHeight > 0 ? xmlHeight : fallbackHeight;
-
-  const xZero = Number(getXmlAttr(coordMatch[1], "xZero"));
-  const yZero = Number(getXmlAttr(coordMatch[1], "yZero"));
-  const xScale = Number(getXmlAttr(coordMatch[1], "scale"));
-  const yScaleRaw = getXmlAttr(coordMatch[1], "yscale");
-  const yScale = yScaleRaw !== undefined ? Number(yScaleRaw) : xScale;
-
-  if (
-    !Number.isFinite(width) ||
-    width <= 0 ||
-    !Number.isFinite(height) ||
-    height <= 0 ||
-    !Number.isFinite(xZero) ||
-    !Number.isFinite(yZero) ||
-    !Number.isFinite(xScale) ||
-    xScale <= 0 ||
-    !Number.isFinite(yScale) ||
-    yScale <= 0
-  ) {
+  const width = parsed.hasExplicitSize ? parsed.canvasSize.width : fallbackWidth;
+  const height = parsed.hasExplicitSize ? parsed.canvasSize.height : fallbackHeight;
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
     return null;
   }
 
-  const xmin = -xZero / xScale;
-  const xmax = (width - xZero) / xScale;
-  const ymin = -(height - yZero) / yScale;
-  const ymax = yZero / yScale;
-
-  const cx = (xmin + xmax) / 2;
-  const cy = (ymin + ymax) / 2;
-  const scale = Math.min(xScale, yScale);
+  const cx = (parsed.bounds.xmin + parsed.bounds.xmax) / 2;
+  const cy = (parsed.bounds.ymin + parsed.bounds.ymax) / 2;
+  const scale = Math.min(parsed.coordSystem.xScale, parsed.coordSystem.yScale);
 
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(scale) || scale <= 0) {
     return null;

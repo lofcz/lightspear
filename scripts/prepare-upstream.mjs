@@ -495,6 +495,75 @@ public class CoordSystemAnimationW extends CoordSystemAnimation {
 \t}
 }`,
   );
+
+  // 10. Expose non-destructive macro XML API on DefaultExportedApi (WebSimple .ggt support)
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/DefaultExportedApi.java",
+    `import org.geogebra.common.gui.view.table.InvalidValuesException;
+import org.geogebra.gwtutil.JsRunnable;`,
+    `import org.geogebra.common.GeoGebraConstants;
+import org.geogebra.common.gui.view.table.InvalidValuesException;
+import org.geogebra.common.main.App;
+import org.geogebra.common.main.MyError;
+import org.geogebra.common.util.debug.Log;
+import org.geogebra.gwtutil.JsRunnable;`,
+  );
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/DefaultExportedApi.java",
+    `\tpublic void evalXML(String xmlString) {
+\t\tgetGgbAPI().evalXML(xmlString + "");
+\t\tggbAPI.getApplication().getActiveEuclidianView().invalidateDrawableList();
+\t}
+
+\tpublic void setDisplayStyle(String objName, String style) {`,
+    `\tpublic void evalXML(String xmlString) {
+\t\tgetGgbAPI().evalXML(xmlString + "");
+\t\tggbAPI.getApplication().getActiveEuclidianView().invalidateDrawableList();
+\t}
+
+\tpublic boolean addMacroXML(String xml) {
+\t\tif (!Js.isTruthy(xml)) {
+\t\t\treturn false;
+\t\t}
+\t\tString trimmed = (xml + "").trim();
+\t\tif (trimmed.startsWith("\\uFEFF")) {
+\t\t\ttrimmed = trimmed.substring(1).trim();
+\t\t}
+\t\tif (trimmed.isEmpty()) {
+\t\t\treturn false;
+\t\t}
+\t\tApp app = getGgbAPI().getApplication();
+\t\tint before = app.getKernel().getMacroNumber();
+\t\tString payload = (trimmed.startsWith("<geogebra")
+\t\t\t\t|| (trimmed.startsWith("<?xml") && trimmed.contains("<geogebra")))
+\t\t\t\t? trimmed
+\t\t\t\t: "<geogebra format=\\"" + GeoGebraConstants.XML_FILE_FORMAT + "\\">"
+\t\t\t\t\t\t+ trimmed + "</geogebra>";
+\t\ttry {
+\t\t\tapp.getXMLio().processXMLString(payload, false, true);
+\t\t} catch (MyError | Exception e) {
+\t\t\tLog.debug(e);
+\t\t\treturn false;
+\t\t}
+\t\tif (app.getKernel().getMacroNumber() > before) {
+\t\t\tapp.updateCommandDictionary();
+\t\t\treturn true;
+\t\t}
+\t\treturn false;
+\t}
+
+\tpublic String getMacroXML() {
+\t\treturn getGgbAPI().getApplication().getAllMacrosXMLOrEmpty();
+\t}
+
+\tpublic void removeAllMacros() {
+\t\tApp app = getGgbAPI().getApplication();
+\t\tapp.getKernel().removeAllMacros();
+\t\tapp.updateCommandDictionary();
+\t}
+
+\tpublic void setDisplayStyle(String objName, String style) {`,
+  );
 }
 
 function auditSourceTree() {

@@ -32,6 +32,7 @@ export type LightspearCommandType =
   | "io.importXml"
   | "io.exportGgb"
   | "io.importGgb"
+  | "io.importGgt"
   | "io.exportSvg"
   | "cas.simplify"
   | "cas.expand"
@@ -151,6 +152,22 @@ export interface LightspearSceneObject {
   slider?: LightspearSliderInfo;
 }
 
+export interface LightspearMacroTool {
+  index: number;
+  mode: number;
+  cmdName: string;
+  toolName: string;
+  toolHelp: string;
+  showInToolBar: boolean;
+  iconFile?: string;
+  iconDataUrl?: string;
+}
+
+export interface LightspearImportGgtResult {
+  macros: LightspearMacroTool[];
+  addedCount: number;
+}
+
 export interface LightspearSceneSnapshot {
   sceneVersion: number;
   mode: number;
@@ -159,6 +176,7 @@ export interface LightspearSceneSnapshot {
   bounds: LightspearViewBounds;
   objectCount: number;
   objects: LightspearSceneObject[];
+  macros: LightspearMacroTool[];
 }
 
 export interface LightspearSceneSummarySlider {
@@ -188,6 +206,7 @@ export interface LightspearSceneSummary {
   axesVisible: LightspearAxesVisible;
   objectCount: number;
   objects: LightspearSceneSummaryObject[];
+  macros: LightspearMacroTool[];
 }
 
 export interface LightspearObjectListFilter {
@@ -261,6 +280,8 @@ export interface LightspearCasSimplifyResult {
   latex: string;
   json: unknown;
   numeric?: number;
+  displayText?: string;
+  ggbLatex?: string;
 }
 
 export interface LightspearCasExpandParams {
@@ -271,6 +292,8 @@ export interface LightspearCasExpandResult {
   input: string;
   latex: string;
   json: unknown;
+  displayText?: string;
+  ggbLatex?: string;
 }
 
 export interface LightspearCasFactorParams {
@@ -281,6 +304,8 @@ export interface LightspearCasFactorResult {
   input: string;
   latex: string;
   json: unknown;
+  displayText?: string;
+  ggbLatex?: string;
 }
 
 export interface LightspearCasSolveParams {
@@ -294,6 +319,8 @@ export interface LightspearCasSolveResult {
   variable: string;
   solutions: string[];
   numericSolutions: number[];
+  solutionJsons?: unknown[];
+  displaySolutions?: string[];
   plottedLabels?: string[];
   objects?: LightspearSceneObject[];
 }
@@ -312,6 +339,8 @@ export interface LightspearCasDifferentiateResult {
   order: number;
   latex: string;
   json: unknown;
+  displayText?: string;
+  ggbLatex?: string;
   plottedLabels?: string[];
   objects?: LightspearSceneObject[];
 }
@@ -325,6 +354,8 @@ export interface LightspearCasEvaluateResult {
   latex: string;
   numeric?: number;
   json: unknown;
+  displayText?: string;
+  ggbLatex?: string;
 }
 
 export interface LightspearManifest {
@@ -496,6 +527,9 @@ export interface LightspearController {
     importXml(xml: string): Promise<LightspearCommandResult<LightspearSceneSnapshot>>;
     exportGgb(): Promise<LightspearCommandResult<{ base64: string }>>;
     importGgb(base64: string): Promise<LightspearCommandResult<LightspearSceneSnapshot>>;
+    importGgt(
+      base64: string,
+    ): Promise<LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }>>;
     exportSvg(): Promise<LightspearCommandResult<{ svg: string }>>;
   };
   cas: {

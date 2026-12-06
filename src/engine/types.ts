@@ -39,6 +39,7 @@ export const EuclidianMode = {
   FREEHAND_SHAPE: 73,
   EXTREMUM: 75,
   ROOTS: 76,
+  MACRO_MODE_ID_OFFSET: 100001,
 } as const;
 
 export type EuclidianModeValue = (typeof EuclidianMode)[keyof typeof EuclidianMode];
@@ -121,6 +122,9 @@ export interface GgbApi {
   getXML(objName?: string): string;
   setXML(xml: string): void;
   evalXML(xml: string): void;
+  addMacroXML?: (xml: string) => boolean;
+  getMacroXML?: () => string;
+  removeAllMacros?: () => void;
   getBase64(includeThumbnail?: boolean): string;
   setBase64(base64: string, callback?: () => void): void;
   getPNGBase64(exportScale?: number, transparent?: boolean, dpi?: number): string;

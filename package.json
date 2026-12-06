@@ -60,6 +60,7 @@
     "@radix-ui/react-slider": "^1.6.1",
     "@radix-ui/react-switch": "^1.4.1",
     "@radix-ui/react-tooltip": "^1.4.1",
+    "fflate": "^0.8.3",
     "immer": "^11.2.14",
     "lucide-react": "^1.33.0",
     "mathlive": "npm:@lofcz/mathlive@^0.111.5",

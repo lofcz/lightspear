@@ -56,6 +56,11 @@ const pl: Translation = {
     zoomOut: 'Pomniejsz',
     exportGgb: 'Eksportuj .ggb',
     exportPng: 'Eksportuj PNG',
+    importFile: 'Importuj .ggb / .ggt',
+    dropFileHint: 'Upuść plik .ggb lub narzędzie .ggt',
+    importUnsupported: 'Nieobsługiwany format. Użyj .ggb, .ggt lub .xml.',
+    importFailed: 'Nie udało się zaimportować pliku',
+    dismiss: 'Zamknij',
   },
   tools: {
     groups: {
@@ -64,6 +69,7 @@ const pl: Translation = {
       construct: 'Konstrukcje',
       circles: 'Okręgi i wielokąty',
       measure: 'Pomiar i przekształcenia',
+      custom: 'Własne narzędzia',
     },
     move: {
       label: 'Przesuń',

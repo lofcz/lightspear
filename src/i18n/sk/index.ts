@@ -56,6 +56,11 @@ const sk: Translation = {
     zoomOut: 'Oddialiť',
     exportGgb: 'Exportovať .ggb',
     exportPng: 'Exportovať PNG',
+    importFile: 'Importovať .ggb / .ggt',
+    dropFileHint: 'Presuňte súbor .ggb alebo nástroj .ggt',
+    importUnsupported: 'Nepodporovaný formát. Použite .ggb, .ggt alebo .xml.',
+    importFailed: 'Súbor sa nepodarilo importovať',
+    dismiss: 'Zavrieť',
   },
   tools: {
     groups: {
@@ -64,6 +69,7 @@ const sk: Translation = {
       construct: 'Konštrukcie',
       circles: 'Kružnice a mnohouholníky',
       measure: 'Meranie a zobrazenia',
+      custom: 'Vlastné nástroje',
     },
     move: {
       label: 'Presun',

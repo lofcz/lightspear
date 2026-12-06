@@ -1,10 +1,22 @@
 import type { ComputeEngine, Expression, MathJsonExpression } from "@cortex-js/compute-engine";
+import {
+  expandSceneFunctionsInAst,
+  extractCasCallFromAst,
+  isAsciiIdentifier,
+  mightBeCasCall,
+  type CasCallOp,
+  type CompiledSceneFunction,
+} from "./mathJsonAst";
+import { formatMathJsonForDisplay, formatMathJsonForGeoGebra } from "./mathJsonFormat";
 
-export type CasCallOp = "solve" | "factor" | "expand" | "simplify";
+export { mightBeCasCall } from "./mathJsonAst";
+export type { CasCallOp } from "./mathJsonAst";
+export { formatMathJsonForDisplay, formatMathJsonForGeoGebra } from "./mathJsonFormat";
 
 export interface ParsedCasCall {
   op: CasCallOp;
   arg: string;
+  argJson: MathJsonExpression;
   variable?: string;
 }
 
@@ -19,6 +31,8 @@ export interface CasSimplifyResult {
   input: string;
   latex: string;
   json: MathJsonExpression;
+  displayText: string;
+  ggbLatex: string;
   numeric?: number;
 }
 
@@ -26,18 +40,24 @@ export interface CasExpandResult {
   input: string;
   latex: string;
   json: MathJsonExpression;
+  displayText: string;
+  ggbLatex: string;
 }
 
 export interface CasFactorResult {
   input: string;
   latex: string;
   json: MathJsonExpression;
+  displayText: string;
+  ggbLatex: string;
 }
 
 export interface CasSolveResult {
   input: string;
   variable: string;
   solutions: string[];
+  solutionJsons: MathJsonExpression[];
+  displaySolutions: string[];
   numericSolutions: number[];
 }
 
@@ -47,13 +67,17 @@ export interface CasDifferentiateResult {
   order: number;
   latex: string;
   json: MathJsonExpression;
+  displayText: string;
+  ggbLatex: string;
 }
 
 export interface CasEvaluateResult {
   input: string;
   latex: string;
-  numeric?: number;
   json: MathJsonExpression;
+  displayText: string;
+  ggbLatex: string;
+  numeric?: number;
 }
 
 let cePromise: Promise<ComputeEngine> | null = null;
@@ -106,40 +130,45 @@ function parseExpr(ce: ComputeEngine, input: string): Expression {
   return ce.parse(trimmed, { strict: false });
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function compileSceneFunctions(
+  ce: ComputeEngine,
+  functions?: Record<string, { param: string; body: string }>,
+): Map<string, CompiledSceneFunction> {
+  const compiled = new Map<string, CompiledSceneFunction>();
+  if (!functions) return compiled;
+
+  for (const [fnName, def] of Object.entries(functions)) {
+    if (!isAsciiIdentifier(fnName) || !isAsciiIdentifier(def.param)) continue;
+    const trimmedBody = def.body.trim();
+    if (!trimmedBody) continue;
+    const bodyJson = ce.parse(trimmedBody, { strict: false }).json;
+    compiled.set(fnName, { param: def.param, bodyJson });
+  }
+  return compiled;
 }
 
-function expandSceneFunctionsInLatex(
+function parseWithSceneFunctions(
+  ce: ComputeEngine,
   latex: string,
-  functions?: Record<string, { param: string; body: string }>,
-): string {
-  if (!functions || Object.keys(functions).length === 0) return latex;
-  let current = latex;
-  // Multi-pass expansion to handle composed scene functions (up to depth 3)
-  for (let pass = 0; pass < 3; pass++) {
-    let changed = false;
-    for (const [fnName, def] of Object.entries(functions)) {
-      if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(fnName)) continue;
-      // Match fnName(arg) or fnName\left(arg\right) at word boundary (not preceded by \ or identifier char)
-      const callRe = new RegExp(
-        `(?<![\\\\a-zA-Z0-9_])${escapeRegExp(fnName)}\\s*(?:\\\\left\\(|\\()([^()]*?)(?:\\\\right\\)|\\))`,
-        "g",
-      );
-      const next = current.replace(callRe, (_m, argRaw: string) => {
-        const arg = argRaw.trim();
-        if (!arg) return _m;
-        changed = true;
-        const paramRe = new RegExp(`(?<![\\\\a-zA-Z0-9_])${escapeRegExp(def.param)}(?![a-zA-Z0-9_])`, "g");
-        const substitutedBody =
-          arg === def.param ? def.body : def.body.replace(paramRe, `(${arg})`);
-        return `(${substitutedBody})`;
-      });
-      current = next;
-    }
-    if (!changed) break;
+  ctx?: CasSceneContext,
+): Expression {
+  const parsed = parseExpr(ce, latex);
+  const compiledFunctions = compileSceneFunctions(ce, ctx?.functions);
+  const hasNumbers = Boolean(ctx?.numbers && Object.keys(ctx.numbers).length > 0);
+  if (compiledFunctions.size === 0 && !hasNumbers) {
+    return parsed;
   }
-  return current;
+
+  const transformedJson = expandSceneFunctionsInAst(
+    parsed.json,
+    compiledFunctions,
+    ctx?.numbers,
+    4,
+  );
+  if (transformedJson === parsed.json) {
+    return parsed;
+  }
+  return ce.box(transformedJson);
 }
 
 function substituteSceneNumbers(
@@ -227,14 +256,16 @@ export async function casSimplify(
   ctx?: CasSceneContext,
 ): Promise<CasSimplifyResult> {
   const ce = await getComputeEngine();
-  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
-  const parsed = parseExpr(ce, expandedInput);
+  const parsed = parseWithSceneFunctions(ce, latex, ctx);
   const simplified = parsed.simplify();
+  const json = simplified.json;
   const numeric = extractRealNumber(simplified);
   const result: CasSimplifyResult = {
     input: latex,
     latex: simplified.latex,
-    json: simplified.json,
+    json,
+    displayText: formatMathJsonForDisplay(json),
+    ggbLatex: formatMathJsonForGeoGebra(json),
   };
   if (numeric !== undefined) {
     result.numeric = numeric;
@@ -250,13 +281,15 @@ export async function casExpand(
   ctx?: CasSceneContext,
 ): Promise<CasExpandResult> {
   const ce = await getComputeEngine();
-  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
-  const parsed = parseExpr(ce, expandedInput);
+  const parsed = parseWithSceneFunctions(ce, latex, ctx);
   const expanded = ce.box(["ExpandAll", parsed]).evaluate();
+  const json = expanded.json;
   return {
     input: latex,
     latex: expanded.latex,
-    json: expanded.json,
+    json,
+    displayText: formatMathJsonForDisplay(json),
+    ggbLatex: formatMathJsonForGeoGebra(json),
   };
 }
 
@@ -268,13 +301,15 @@ export async function casFactor(
   ctx?: CasSceneContext,
 ): Promise<CasFactorResult> {
   const ce = await getComputeEngine();
-  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
-  const parsed = parseExpr(ce, expandedInput);
+  const parsed = parseWithSceneFunctions(ce, latex, ctx);
   const factored = ce.box(["Factor", parsed]).evaluate();
+  const json = factored.json;
   return {
     input: latex,
     latex: factored.latex,
-    json: factored.json,
+    json,
+    displayText: formatMathJsonForDisplay(json),
+    ggbLatex: formatMathJsonForGeoGebra(json),
   };
 }
 
@@ -287,8 +322,7 @@ export async function casSolve(
   ctx?: CasSceneContext,
 ): Promise<CasSolveResult> {
   const ce = await getComputeEngine();
-  const expandedInput = expandSceneFunctionsInLatex(latex, ctx?.functions);
-  const parsedRaw = parseExpr(ce, expandedInput);
+  const parsedRaw = parseWithSceneFunctions(ce, latex, ctx);
   const targetVar = detectSolveVariable(parsedRaw, variable, ctx?.numbers);
   const parsed = substituteSceneNumbers(parsedRaw, ctx?.numbers, targetVar);
   const raw = parsed.solve(targetVar);
@@ -314,6 +348,8 @@ export async function casSolve(
 
   interface SolutionEntry {
     latex: string;
+    json: MathJsonExpression;
+    display: string;
     numeric?: number;
     originalIndex: number;
   }
@@ -326,8 +362,11 @@ export async function casSolve(
     const solLatex = simplified.latex;
     if (!solLatex || seenLatex.has(solLatex)) continue;
     seenLatex.add(solLatex);
+    const solJson = simplified.json;
     entries.push({
       latex: solLatex,
+      json: solJson,
+      display: formatMathJsonForDisplay(solJson),
       numeric: extractRealNumber(simplified),
       originalIndex: i,
     });
@@ -344,6 +383,8 @@ export async function casSolve(
   });
 
   const solutions = entries.map((e) => e.latex);
+  const solutionJsons = entries.map((e) => e.json);
+  const displaySolutions = entries.map((e) => e.display);
   const numericSolutions = entries
     .map((e) => e.numeric)
     .filter((n): n is number => n !== undefined);
@@ -352,6 +393,8 @@ export async function casSolve(
     input: latex,
     variable: targetVar,
     solutions,
+    solutionJsons,
+    displaySolutions,
     numericSolutions,
   };
 }
@@ -376,12 +419,15 @@ export async function casDifferentiate(
     current = ce.box(["D", current, targetVar]).evaluate().simplify();
   }
 
+  const json = current.json;
   return {
     input: latex,
     variable: targetVar,
     order,
     latex: current.latex,
-    json: current.json,
+    json,
+    displayText: formatMathJsonForDisplay(json),
+    ggbLatex: formatMathJsonForGeoGebra(json),
   };
 }
 
@@ -392,11 +438,14 @@ export async function casEvaluate(latex: string): Promise<CasEvaluateResult> {
   const ce = await getComputeEngine();
   const parsed = parseExpr(ce, latex);
   const evaluated = parsed.evaluate();
+  const json = evaluated.json;
   const numeric = extractRealNumber(evaluated);
   const result: CasEvaluateResult = {
     input: latex,
     latex: evaluated.latex,
-    json: evaluated.json,
+    json,
+    displayText: formatMathJsonForDisplay(json),
+    ggbLatex: formatMathJsonForGeoGebra(json),
   };
   if (numeric !== undefined) {
     result.numeric = numeric;
@@ -404,244 +453,58 @@ export async function casEvaluate(latex: string): Promise<CasEvaluateResult> {
   return result;
 }
 
-const CAS_OP_PREFIX_RE =
-  /^(?:\\(?:operatorname|mathrm|text|mathit|mathsf|mathbf)\s*\{\s*(n?solve|factor|expand|simplify)\s*\}|(n?solve|factor|expand|simplify))(?:\s|\\[,;:! ]|~)*/i;
-
-function splitTopLevelCommas(content: string): string[] {
-  const parts: string[] = [];
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let braceDepth = 0;
-  let start = 0;
-
-  for (let i = 0; i < content.length; i++) {
-    const ch = content[i];
-    if (ch === "\\") {
-      // Skip escaped control sequence or symbol so \{ \} don't alter braceDepth
-      const rest = content.slice(i);
-      const cmdMatch = rest.match(/^\\([a-zA-Z]+|[^a-zA-Z])/);
-      if (cmdMatch) {
-        const cmd = cmdMatch[1];
-        if (cmd === "left") {
-          // Next non-space delimiter will increment depth normally
-        } else if (cmd === "right") {
-          // Next non-space delimiter will decrement depth normally
-        }
-        i += cmdMatch[0].length - 1;
-      }
-      continue;
-    }
-
-    if (ch === "(") parenDepth++;
-    else if (ch === ")" && parenDepth > 0) parenDepth--;
-    else if (ch === "[") bracketDepth++;
-    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
-    else if (ch === "{") braceDepth++;
-    else if (ch === "}" && braceDepth > 0) braceDepth--;
-    else if (ch === "," && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0) {
-      parts.push(content.slice(start, i));
-      start = i + 1;
-    }
-  }
-
-  parts.push(content.slice(start));
-  return parts;
-}
-
-function cleanVariableArg(raw: string): string | null {
-  let cleaned = raw
-    .replace(/\\[,;:! ]/g, " ")
-    .replace(/~/g, " ")
-    .trim();
-  const wrapped = cleaned.match(
-    /^\\(?:mathrm|mathit|text|operatorname)\s*\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}$/,
-  );
-  if (wrapped) {
-    cleaned = wrapped[1];
-  }
-  if (/^[a-zA-Z][a-zA-Z0-9_]*$/.test(cleaned)) {
-    return cleaned;
-  }
-  return null;
-}
-
-/**
- * Extracts the inner content if `str` starts with an opening delimiter (`\left(`, `(`,
- * `\left[`, or `[`) whose matching closing delimiter sits at the very end of `str`.
- */
-function unwrapOuterDelimiters(str: string): string | null {
-  let openEnd = 0;
-  let openChar: "(" | "[" = "(";
-  let closeChar: ")" | "]" = ")";
-
-  if (str.startsWith("\\left(")) {
-    openEnd = 6;
-    openChar = "(";
-    closeChar = ")";
-  } else if (str.startsWith("\\left[")) {
-    openEnd = 6;
-    openChar = "[";
-    closeChar = "]";
-  } else if (str.startsWith("(")) {
-    openEnd = 1;
-    openChar = "(";
-    closeChar = ")";
-  } else if (str.startsWith("[")) {
-    openEnd = 1;
-    openChar = "[";
-    closeChar = "]";
-  } else {
-    return null;
-  }
-
-  let depth = 1;
-  let braceDepth = 0;
-
-  for (let i = openEnd; i < str.length; i++) {
-    const ch = str[i];
-    if (ch === "\\") {
-      if (str.startsWith(`\\left${openChar}`, i)) {
-        if (braceDepth === 0) depth++;
-        i += 5;
-        continue;
-      }
-      if (str.startsWith(`\\right${closeChar}`, i)) {
-        if (braceDepth === 0) {
-          depth--;
-          if (depth === 0) {
-            const trailing = str.slice(i + 7).trim();
-            if (trailing.length > 0) return null;
-            return str.slice(openEnd, i);
-          }
-        }
-        i += 6;
-        continue;
-      }
-      const cmdMatch = str.slice(i).match(/^\\([a-zA-Z]+|[^a-zA-Z])/);
-      if (cmdMatch) {
-        i += cmdMatch[0].length - 1;
-      }
-      continue;
-    }
-
-    if (ch === "{") {
-      braceDepth++;
-    } else if (ch === "}" && braceDepth > 0) {
-      braceDepth--;
-    } else if (braceDepth === 0) {
-      if (ch === openChar) {
-        depth++;
-      } else if (ch === closeChar) {
-        depth--;
-        if (depth === 0) {
-          const trailing = str.slice(i + 1).trim();
-          if (trailing.length > 0) return null;
-          return str.slice(openEnd, i);
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
 /**
  * Parses a user-entered CAS function call such as `Solve(x^2 - 2 = 0)`,
- * `Solve(a x + b = 0, x)`, `Factor(x^2 - 9)`, `Expand((x + 1)^3)`, or
- * `Simplify(\frac{x^2 - 1}{x - 1})` (case-insensitive, supporting MathLive LaTeX
- * wrappers like `\operatorname{...}` and `\left( ... \right)`).
+ * `Solve(a*t + b = 0, t)`, `Factor(x^2 - 9)`, `Expand((x + 1)^3)`, or
+ * `Simplify(\frac{x^2 - 1}{x - 1})` using `@cortex-js/compute-engine`'s real
+ * MathJSON AST parser (guarded by the O(n) `mightBeCasCall` pre-filter so
+ * ordinary graphing expressions incur zero CAS chunk load).
  */
-export function parseCasCall(input: string): ParsedCasCall | null {
+export async function parseCasCall(input: string): Promise<ParsedCasCall | null> {
+  if (!mightBeCasCall(input)) return null;
+
   const trimmed = input.trim();
-  if (!trimmed) return null;
+  const ce = await getComputeEngine();
+  const strictExpr = ce.parse(trimmed, { strict: false });
+  const rawExpr = ce.parse(trimmed, { form: "raw" });
+  const extracted = extractCasCallFromAst(strictExpr.json, rawExpr.json);
+  if (!extracted) return null;
 
-  const prefixMatch = CAS_OP_PREFIX_RE.exec(trimmed);
-  if (!prefixMatch) return null;
+  const boxedArg = ce.box(extracted.argJson);
+  const argLatex = boxedArg.latex.trim();
+  if (!argLatex) return null;
 
-  const rawOp = (prefixMatch[1] ?? prefixMatch[2]).toLowerCase();
-  const op = (rawOp === "nsolve" ? "solve" : rawOp) as CasCallOp;
-  const remainder = trimmed.slice(prefixMatch[0].length).trim();
-  const inner = unwrapOuterDelimiters(remainder);
-  if (inner === null) return null;
-
-  const trimmedInner = inner.trim();
-  if (!trimmedInner) return null;
-
-  const parts = splitTopLevelCommas(trimmedInner);
-  if (parts.length === 2) {
-    const arg = parts[0].trim();
-    const variable = cleanVariableArg(parts[1]);
-    if (arg && variable) {
-      return { op, arg, variable };
-    }
+  const result: ParsedCasCall = {
+    op: extracted.op,
+    arg: argLatex,
+    argJson: boxedArg.json,
+  };
+  if (extracted.variable !== undefined) {
+    result.variable = extracted.variable;
   }
-
-  return { op, arg: trimmedInner };
+  return result;
 }
 
 /**
- * Normalizes Cortex ComputeEngine LaTeX output into GeoGebra-friendly LaTeX
- * for plotting via `api.evalLaTeX`.
+ * Parses a LaTeX expression via ComputeEngine and formats its MathJSON AST into
+ * GeoGebra-compatible LaTeX (zero regex post-processing).
  */
-export function normalizeCasLatexForGeoGebra(latex: string): string {
-  return latex
-    .replace(/\\times\b/g, "\\cdot ")
-    .replace(/\\imaginaryI\b/g, "i")
-    .replace(/\\exponentialE\b/g, "e");
-}
-
-function replaceSimpleFrac(s: string): string {
-  // Iteratively replace innermost \frac{num}{den} with readable fraction text
-  let current = s;
-  for (let pass = 0; pass < 6; pass++) {
-    const next = current.replace(
-      /\\frac\{([^{}]+)\}\{([^{}]+)\}/g,
-      (_m, num: string, den: string) => {
-        const n = num.trim();
-        const d = den.trim();
-        const wrapN = /[+\-\s]/.test(n) && !/^-?[a-zA-Z0-9_√π]+$/.test(n) ? `(${n})` : n;
-        const wrapD = /[+\-\s]/.test(d) && !/^[a-zA-Z0-9_√π]+$/.test(d) ? `(${d})` : d;
-        return `${wrapN}/${wrapD}`;
-      },
-    );
-    if (next === current) break;
-    current = next;
-  }
-  return current;
-}
-
-function replaceSimpleSqrt(s: string): string {
-  let current = s;
-  for (let pass = 0; pass < 6; pass++) {
-    const next = current.replace(/\\sqrt\{([^{}]+)\}/g, (_m, inner: string) => {
-      const t = inner.trim();
-      return /^[a-zA-Z0-9.]+$/.test(t) ? `√${t}` : `√(${t})`;
-    });
-    if (next === current) break;
-    current = next;
-  }
-  return current;
+export async function normalizeCasLatexForGeoGebra(latex: string): Promise<string> {
+  const trimmed = latex.trim();
+  if (!trimmed) return "";
+  const ce = await getComputeEngine();
+  const parsed = ce.parse(trimmed, { strict: false });
+  return formatMathJsonForGeoGebra(parsed.json);
 }
 
 /**
- * Converts a Cortex LaTeX result into a compact, readable string for the UI pill.
+ * Parses a LaTeX expression via ComputeEngine and formats its MathJSON AST into
+ * a compact, readable string for UI pills (zero regex post-processing).
  */
-export function formatCasLatexForDisplay(latex: string): string {
-  let out = latex.trim();
-  out = out
-    .replace(/\\left/g, "")
-    .replace(/\\right/g, "")
-    .replace(/\\operatorname\{([^}]+)\}/g, "$1")
-    .replace(/\\imaginaryI\b/g, "i")
-    .replace(/\\exponentialE\b/g, "e")
-    .replace(/\\pi\b/g, "π")
-    .replace(/\\infty\b/g, "∞")
-    .replace(/\\times\b/g, "·")
-    .replace(/\\cdot\b/g, "·")
-    .replace(/\\,/g, "");
-  out = replaceSimpleSqrt(out);
-  out = replaceSimpleFrac(out);
-  out = out.replace(/\\(sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log|exp)\b/g, "$1");
-  out = out.replace(/\{([^{}]+)\}/g, "$1");
-  return out.replace(/\s+/g, " ").trim();
+export async function formatCasLatexForDisplay(latex: string): Promise<string> {
+  const trimmed = latex.trim();
+  if (!trimmed) return "";
+  const ce = await getComputeEngine();
+  const parsed = ce.parse(trimmed, { strict: false });
+  return formatMathJsonForDisplay(parsed.json);
 }

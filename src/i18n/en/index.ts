@@ -56,6 +56,11 @@ const en: BaseTranslation = {
     zoomOut: 'Zoom out',
     exportGgb: 'Export .ggb',
     exportPng: 'Export PNG',
+    importFile: 'Import .ggb / .ggt',
+    dropFileHint: 'Drop a .ggb construction or .ggt custom tool',
+    importUnsupported: 'Unsupported file type. Use .ggb, .ggt, or .xml.',
+    importFailed: 'Could not import file',
+    dismiss: 'Dismiss',
   },
   tools: {
     groups: {
@@ -64,6 +69,7 @@ const en: BaseTranslation = {
       construct: 'Construct',
       circles: 'Circles & Polygons',
       measure: 'Measure & Transform',
+      custom: 'Custom tools',
     },
     move: {
       label: 'Move',

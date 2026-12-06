@@ -1,9 +1,13 @@
 import React from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Sparkles } from "lucide-react";
 import { useI18nContext } from "../../i18n/i18n-react";
-import { useActiveMode, useLightspearStore } from "../../store/useLightspearStore";
+import {
+  useActiveMode,
+  useLightspearStore,
+  useMacros,
+} from "../../store/useLightspearStore";
 import {
   PRIMARY_TOOLBAR_TOOLS,
   TOOL_GROUPS,
@@ -48,7 +52,21 @@ function getGroupLeadTool(groupId: ToolGroupId, tools: GeometryToolModule[]): Ge
 export const GeometryToolbar: React.FC<GeometryToolbarProps> = React.memo(
   function GeometryToolbar({ className }: GeometryToolbarProps) {
     const activeMode = useActiveMode();
+    const macros = useMacros();
     const { LL } = useI18nContext();
+
+    const visibleMacros = React.useMemo(() => {
+      if (macros.length === 0) return macros;
+      const shown = macros.filter((m) => m.showInToolBar !== false);
+      return shown.length > 0 ? shown : macros;
+    }, [macros]);
+
+    const activeCustomMacro = visibleMacros.find((m) => m.mode === activeMode);
+    const isCustomGroupActive = Boolean(activeCustomMacro);
+    const customGroupLabel = LL.tools.groups.custom();
+    const customTriggerLabel = activeCustomMacro
+      ? activeCustomMacro.toolName || activeCustomMacro.cmdName
+      : customGroupLabel;
 
     return (
       <div
@@ -165,6 +183,96 @@ export const GeometryToolbar: React.FC<GeometryToolbarProps> = React.memo(
               </DropdownMenu.Root>
             );
           })}
+
+          {visibleMacros.length > 0 && (
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  data-group-id="custom"
+                  className={`ls-geo-group-trigger${isCustomGroupActive ? " active" : ""}`}
+                  aria-label={
+                    isCustomGroupActive
+                      ? `${customGroupLabel}: ${customTriggerLabel}`
+                      : customGroupLabel
+                  }
+                >
+                  {activeCustomMacro?.iconDataUrl ? (
+                    <img
+                      src={activeCustomMacro.iconDataUrl}
+                      alt=""
+                      width={18}
+                      height={18}
+                      className="ls-geo-custom-icon"
+                    />
+                  ) : (
+                    <Sparkles
+                      size={16}
+                      className="ls-geo-custom-fallback"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="ls-geo-group-label">{customTriggerLabel}</span>
+                  <ChevronDown size={13} className="ls-geo-chevron" aria-hidden="true" />
+                </button>
+              </DropdownMenu.Trigger>
+
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  className="ls-dropdown-content ls-geo-menu"
+                  align="start"
+                  sideOffset={6}
+                >
+                  <DropdownMenu.Label className="ls-dropdown-label">
+                    {customGroupLabel}
+                  </DropdownMenu.Label>
+                  {visibleMacros.map((macro) => {
+                    const isMacroActive = activeMode === macro.mode;
+                    const label = macro.toolName || macro.cmdName;
+                    return (
+                      <DropdownMenu.Item
+                        key={`${macro.cmdName}-${macro.index}`}
+                        data-tool-id={`macro-${macro.cmdName}`}
+                        data-macro-cmd={macro.cmdName}
+                        title={macro.toolHelp || undefined}
+                        className={`ls-dropdown-item ls-geo-menu-item${isMacroActive ? " active" : ""}`}
+                        onSelect={() => selectMode(macro.mode)}
+                      >
+                        <span className="ls-geo-menu-glyph">
+                          {macro.iconDataUrl ? (
+                            <img
+                              src={macro.iconDataUrl}
+                              alt=""
+                              width={18}
+                              height={18}
+                              className="ls-geo-custom-icon"
+                            />
+                          ) : (
+                            <Sparkles
+                              size={16}
+                              className="ls-geo-custom-fallback"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </span>
+                        <span className="ls-geo-menu-text">
+                          <span className="ls-geo-menu-title">{label}</span>
+                          {macro.toolHelp && (
+                            <span className="ls-geo-menu-hint">{macro.toolHelp}</span>
+                          )}
+                        </span>
+                        <span className="ls-geo-menu-right">
+                          {isMacroActive && (
+                            <Check size={14} className="ls-menu-check" aria-hidden="true" />
+                          )}
+                        </span>
+                      </DropdownMenu.Item>
+                    );
+                  })}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          )}
         </div>
       </div>
     );

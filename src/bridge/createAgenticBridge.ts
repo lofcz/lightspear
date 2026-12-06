@@ -6,9 +6,9 @@ import {
   casFactor,
   casSimplify,
   casSolve,
-  formatCasLatexForDisplay,
+  formatMathJsonForGeoGebra,
   getComputeEngine,
-  normalizeCasLatexForGeoGebra,
+  mightBeCasCall,
   parseCasCall,
   type CasSceneContext,
   type CasSolveResult,
@@ -27,6 +27,7 @@ import type {
   LightspearGeometryArg,
   LightspearGeometryConstructKind,
   LightspearGeometryMeasureKind,
+  LightspearMacroTool,
   LightspearManifest,
   LightspearObjectPatch,
   LightspearSceneObject,
@@ -36,6 +37,21 @@ import type {
   LightspearSliderInfo,
   LightspearViewBounds,
 } from "./types";
+import {
+  inspectGgbArchive,
+  normalizeArchiveBase64,
+  type InspectedGgbArchive,
+} from "./ggbArchive";
+import {
+  DEFAULT_EUCLIDIAN_BOUNDS,
+  DEFAULT_EUCLIDIAN_CANVAS_HEIGHT,
+  DEFAULT_EUCLIDIAN_CANVAS_WIDTH,
+  extractInnerMacrosXml,
+  parseEuclidianViewXml,
+  parseMacrosXml,
+  parseSliderXml,
+  patchSliderElementXml,
+} from "./xmlUtils";
 
 export { getComputeEngine };
 
@@ -251,7 +267,15 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
     type: "io.importGgb",
     domain: "io",
-    description: "Replaces the construction from a base64-encoded .ggb archive.",
+    description:
+      "Replaces the construction from a base64-encoded .ggb archive (or non-destructively imports custom tools if given a .ggt archive).",
+    mutates: true,
+  },
+  {
+    type: "io.importGgt",
+    domain: "io",
+    description:
+      "Non-destructively imports custom tool macros from a base64-encoded .ggt archive (or raw <macro> XML) without clearing existing scene objects.",
     mutates: true,
   },
   {
@@ -321,9 +345,9 @@ function parseHexColor(color: string): [number, number, number] | null {
   ];
 }
 
-const DEFAULT_BOUNDS: LightspearViewBounds = { xmin: -10, xmax: 10, ymin: -6, ymax: 6 };
-const DEFAULT_CANVAS_WIDTH = 16;
-const DEFAULT_CANVAS_HEIGHT = 10;
+const DEFAULT_BOUNDS: LightspearViewBounds = DEFAULT_EUCLIDIAN_BOUNDS;
+const DEFAULT_CANVAS_WIDTH = DEFAULT_EUCLIDIAN_CANVAS_WIDTH;
+const DEFAULT_CANVAS_HEIGHT = DEFAULT_EUCLIDIAN_CANVAS_HEIGHT;
 
 function enforceEqualAspect(
   bounds: LightspearViewBounds,
@@ -397,162 +421,7 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function getXmlAttr(attrs: string, key: string): string | undefined {
-  const match = attrs.match(new RegExp(`\\b${key}="([^"]*)"`));
-  return match ? match[1] : undefined;
-}
-
-function upsertXmlAttr(tag: string, attr: string, value: string): string {
-  const attrRegex = new RegExp(`\\b${attr}="[^"]*"`);
-  if (attrRegex.test(tag)) {
-    return tag.replace(attrRegex, `${attr}="${value}"`);
-  }
-  return tag.replace(/\s*\/>$/, ` ${attr}="${value}"/>`);
-}
-
 const CONTINUOUS_GGB_STEP = 0.0001;
-
-function parseSliderFromXml(
-  xml: string,
-  explicitStep?: number,
-  isAnimatingOverride?: boolean,
-): LightspearSliderInfo | undefined {
-  const sliderTagMatch = xml.match(/<slider\b([^>]*)\/>/);
-  if (!sliderTagMatch) return undefined;
-  const sliderAttrs = sliderTagMatch[1];
-  const animTagMatch = xml.match(/<animation\b([^>]*)\/>/);
-  const animAttrs = animTagMatch ? animTagMatch[1] : "";
-
-  const minRaw = getXmlAttr(sliderAttrs, "min");
-  const maxRaw = getXmlAttr(sliderAttrs, "max");
-  const playingRaw = getXmlAttr(animAttrs, "playing");
-
-  const min = minRaw !== undefined ? Number(minRaw) : -5;
-  const max = maxRaw !== undefined ? Number(maxRaw) : 5;
-  const step =
-    explicitStep !== undefined && Number.isFinite(explicitStep) && explicitStep > 0
-      ? explicitStep
-      : undefined;
-  return {
-    min: Number.isFinite(min) ? min : -5,
-    max: Number.isFinite(max) ? max : 5,
-    ...(step !== undefined ? { step } : {}),
-    animating: isAnimatingOverride !== undefined ? isAnimatingOverride : playingRaw === "true",
-  };
-}
-
-function patchSliderXml(
-  rawXml: string,
-  params: { min: number; max: number; step: number },
-): string {
-  const elementMatch = rawXml.match(/<element\b[\s\S]*<\/element>/);
-  let xml = elementMatch ? elementMatch[0] : rawXml;
-
-  if (/<slider\b[^>]*\/>/.test(xml)) {
-    xml = xml.replace(/<slider\b[^>]*\/>/, (tag) => {
-      let next = upsertXmlAttr(tag, "min", String(params.min));
-      next = upsertXmlAttr(next, "max", String(params.max));
-      return next;
-    });
-  } else {
-    const sliderTag = `\t<slider min="${params.min}" max="${params.max}" absoluteScreenLocation="true" width="200" x="38" y="58" fixed="false" horizontal="true" showAlgebra="true"/>\n`;
-    xml = xml.replace(/<\/element>/, `${sliderTag}</element>`);
-  }
-
-  if (/<animation\b[^>]*\/>/.test(xml)) {
-    xml = xml.replace(/<animation\b[^>]*\/>/, (tag) =>
-      upsertXmlAttr(tag, "step", String(params.step)),
-    );
-  } else {
-    const animTag = `\t<animation step="${params.step}" type="0" playing="false"/>\n`;
-    xml = xml.replace(/<\/element>/, `${animTag}</element>`);
-  }
-
-  return xml;
-}
-
-function parseEuclidianViewFromXml(xml: string): {
-  bounds: LightspearViewBounds;
-  axesVisible: LightspearAxesVisible;
-  canvasSize: { width: number; height: number };
-} {
-  let bounds: LightspearViewBounds = { ...DEFAULT_BOUNDS };
-  let canvasSize = { width: DEFAULT_CANVAS_WIDTH, height: DEFAULT_CANVAS_HEIGHT };
-  let axesX: boolean | undefined;
-  let axesY: boolean | undefined;
-
-  const evMatch = xml.match(/<euclidianView\b[^>]*>([\s\S]*?)<\/euclidianView>/);
-  if (!evMatch) {
-    return { bounds, axesVisible: { x: true, y: true }, canvasSize };
-  }
-  const evBody = evMatch[1];
-
-  const sizeMatch = evBody.match(/<size\b([^>]*)\/?>/);
-  const coordMatch = evBody.match(/<coordSystem\b([^>]*)\/?>/);
-  if (sizeMatch) {
-    const width = Number(getXmlAttr(sizeMatch[1], "width"));
-    const height = Number(getXmlAttr(sizeMatch[1], "height"));
-    if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
-      canvasSize = { width, height };
-    }
-  }
-  if (sizeMatch && coordMatch) {
-    const width = Number(getXmlAttr(sizeMatch[1], "width"));
-    const height = Number(getXmlAttr(sizeMatch[1], "height"));
-    const xZero = Number(getXmlAttr(coordMatch[1], "xZero"));
-    const yZero = Number(getXmlAttr(coordMatch[1], "yZero"));
-    const scale = Number(getXmlAttr(coordMatch[1], "scale"));
-    const yscaleAttr = getXmlAttr(coordMatch[1], "yscale");
-    const yscale = yscaleAttr !== undefined ? Number(yscaleAttr) : scale;
-
-    if (
-      Number.isFinite(width) &&
-      width > 0 &&
-      Number.isFinite(height) &&
-      height > 0 &&
-      Number.isFinite(xZero) &&
-      Number.isFinite(yZero) &&
-      Number.isFinite(scale) &&
-      scale > 0 &&
-      Number.isFinite(yscale) &&
-      yscale > 0
-    ) {
-      bounds = {
-        xmin: -xZero / scale,
-        xmax: (width - xZero) / scale,
-        ymin: -(height - yZero) / yscale,
-        ymax: yZero / yscale,
-      };
-    }
-  }
-
-  const evSettingsMatch = evBody.match(/<evSettings\b([^>]*)\/?>/);
-  const fallbackAxes = evSettingsMatch
-    ? getXmlAttr(evSettingsMatch[1], "axes") !== "false"
-    : true;
-
-  const axisRegex = /<axis\b([^>]*)\/?>/g;
-  let axisMatch: RegExpExecArray | null;
-  while ((axisMatch = axisRegex.exec(evBody)) !== null) {
-    const attrs = axisMatch[1];
-    const id = getXmlAttr(attrs, "id");
-    const show = getXmlAttr(attrs, "show");
-    if (id === "0" && show !== undefined) {
-      axesX = show !== "false";
-    } else if (id === "1" && show !== undefined) {
-      axesY = show !== "false";
-    }
-  }
-
-  return {
-    bounds,
-    axesVisible: {
-      x: axesX ?? fallbackAxes,
-      y: axesY ?? fallbackAxes,
-    },
-    canvasSize,
-  };
-}
 
 function readEuclidianViewState(api: GgbApi): {
   bounds: LightspearViewBounds;
@@ -560,7 +429,12 @@ function readEuclidianViewState(api: GgbApi): {
   canvasSize: { width: number; height: number };
 } {
   try {
-    return parseEuclidianViewFromXml(api.getXML() || "");
+    const parsed = parseEuclidianViewXml(api.getXML() || "");
+    return {
+      bounds: parsed.bounds,
+      axesVisible: parsed.axesVisible,
+      canvasSize: parsed.canvasSize,
+    };
   } catch {
     return {
       bounds: { ...DEFAULT_BOUNDS },
@@ -841,10 +715,11 @@ function renameCasResultKey(map: Map<string, string>, oldName: string, newName: 
 }
 
 function formatCasSolvePill(res: CasSolveResult): string {
-  if (res.solutions.length === 0) {
+  const rawSymList =
+    res.displaySolutions.length > 0 ? res.displaySolutions : res.solutions;
+  if (rawSymList.length === 0) {
     return "∅";
   }
-  const rawSymList = res.solutions.map(formatCasLatexForDisplay);
   const numList = res.numericSolutions.map(formatCompactNumber);
 
   // If a solution is just a raw multi-digit decimal float (e.g. "-0.581138830084189666001"),
@@ -1080,6 +955,110 @@ export function createAgenticBridge(
   const casResultMap = new Map<string, string>();
   const sliderMetaCache = new Map<string, LightspearSliderInfo | null>();
   const explicitSliderSteps = new Map<string, number>();
+  const macroIconMap = new Map<string, string>();
+
+  function mergeMacroIcons(icons: Map<string, string>): void {
+    for (const [key, dataUrl] of icons.entries()) {
+      macroIconMap.set(key, dataUrl);
+    }
+  }
+
+  function restoreMacroIconMap(saved: Map<string, string>): void {
+    macroIconMap.clear();
+    for (const [k, v] of saved.entries()) {
+      macroIconMap.set(k, v);
+    }
+  }
+
+  function readMacros(): LightspearMacroTool[] {
+    if (typeof api.getMacroXML !== "function") {
+      return [];
+    }
+    try {
+      const macroXml = api.getMacroXML() || "";
+      if (!macroXml.trim()) return [];
+      return parseMacrosXml(macroXml, macroIconMap);
+    } catch {
+      return [];
+    }
+  }
+
+  function importMacrosFromRawXml(
+    cmd: LightspearAgentCommand,
+    rawMacroXml: string,
+    extractedIcons?: Map<string, string>,
+  ): LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }> {
+    if (typeof api.addMacroXML !== "function") {
+      return makeError(
+        cmd,
+        "UNSUPPORTED_OPERATION",
+        "Engine instance does not expose addMacroXML",
+      ) as LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }>;
+    }
+
+    const innerMacrosXml = extractInnerMacrosXml(rawMacroXml);
+    if (!innerMacrosXml) {
+      return makeError(
+        cmd,
+        "INVALID_GGT",
+        "Macro XML does not contain any valid <macro> definitions",
+        "base64",
+      ) as LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }>;
+    }
+
+    const incomingMacros = parseMacrosXml(innerMacrosXml);
+    const incomingCount = incomingMacros.length;
+    const beforeCount = readMacros().length;
+
+    if (extractedIcons && extractedIcons.size > 0) {
+      mergeMacroIcons(extractedIcons);
+    }
+
+    const ok = api.addMacroXML(innerMacrosXml);
+    const macros = readMacros();
+    if (!ok) {
+      const loadedCmdNames = new Set(macros.map((m) => m.cmdName).filter(Boolean));
+      const alreadyLoaded =
+        incomingCount > 0 &&
+        incomingMacros.every((m) => m.cmdName && loadedCmdNames.has(m.cmdName));
+      if (!alreadyLoaded) {
+        return makeError(
+          cmd,
+          "IMPORT_GGT_FAILED",
+          "Engine could not register custom tool macros from .ggt archive",
+        ) as LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }>;
+      }
+    }
+
+    const addedCount = Math.max(0, macros.length - beforeCount);
+
+    return {
+      ok: true,
+      commandId: cmd.id,
+      type: cmd.type,
+      changed: addedCount > 0 || Boolean(extractedIcons && extractedIcons.size > 0),
+      sceneVersion,
+      data: {
+        macros,
+        addedCount,
+      },
+    };
+  }
+
+  function importMacrosFromArchive(
+    cmd: LightspearAgentCommand,
+    inspected: InspectedGgbArchive,
+  ): LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }> {
+    if (!inspected.macroXml || !inspected.macroXml.trim()) {
+      return makeError(
+        cmd,
+        "INVALID_GGT",
+        "Archive does not contain custom tool definitions (geogebra_macro.xml)",
+        "base64",
+      ) as LightspearCommandResult<{ macros: LightspearMacroTool[]; addedCount: number }>;
+    }
+    return importMacrosFromRawXml(cmd, inspected.macroXml, inspected.icons);
+  }
 
   interface SmoothSliderAnim {
     speed: number;
@@ -1266,7 +1245,7 @@ export function createAgenticBridge(
       return cached ? { ...cached, animating: isAnimating } : undefined;
     }
     const xml = api.getXML(name) || "";
-    const parsed = parseSliderFromXml(xml, explicitSliderSteps.get(name), isAnimating);
+    const parsed = parseSliderXml(xml, explicitSliderSteps.get(name), isAnimating);
     sliderMetaCache.set(name, parsed ?? null);
     return parsed ? { ...parsed } : undefined;
   }
@@ -1536,11 +1515,15 @@ export function createAgenticBridge(
       let solved = await casSolve(parsed.arg, parsed.variable, sceneCtx);
       // Fallback to GeoGebra numerical Roots(...) on visible viewport for transcendental equations (e.g. cos(x) = 0)
       if (solved.solutions.length === 0 && solved.numericSolutions.length === 0) {
-        const numericRoots = numericSolveFallbackInGeoGebra(parsed.arg, solved.variable);
+        const ggbArg = formatMathJsonForGeoGebra(parsed.argJson) || parsed.arg;
+        const numericRoots = numericSolveFallbackInGeoGebra(ggbArg, solved.variable);
         if (numericRoots.length > 0) {
+          const formattedRoots = numericRoots.map(formatCompactNumber);
           solved = {
             ...solved,
-            solutions: numericRoots.map(formatCompactNumber),
+            solutions: formattedRoots,
+            displaySolutions: formattedRoots,
+            solutionJsons: numericRoots,
             numericSolutions: numericRoots,
           };
         }
@@ -1577,17 +1560,15 @@ export function createAgenticBridge(
       return { ok: true, labels };
     }
 
-    let resultLatex: string;
-    if (parsed.op === "factor") {
-      resultLatex = (await casFactor(parsed.arg, sceneCtx)).latex;
-    } else if (parsed.op === "expand") {
-      resultLatex = (await casExpand(parsed.arg, sceneCtx)).latex;
-    } else {
-      resultLatex = (await casSimplify(parsed.arg, sceneCtx)).latex;
-    }
+    const casOut =
+      parsed.op === "factor"
+        ? await casFactor(parsed.arg, sceneCtx)
+        : parsed.op === "expand"
+          ? await casExpand(parsed.arg, sceneCtx)
+          : await casSimplify(parsed.arg, sceneCtx);
 
-    const displayPill = formatCasLatexForDisplay(resultLatex);
-    const ggbLatex = normalizeCasLatexForGeoGebra(resultLatex);
+    const displayPill = casOut.displayText;
+    const ggbLatex = casOut.ggbLatex;
     let evalOut = evalLatexAndCollectLabels(ggbLatex, 0);
 
     // Fallback: if the symbolic result cannot be plotted directly in 2D (e.g. multivariate polynomial),
@@ -1646,6 +1627,7 @@ export function createAgenticBridge(
       gridVisible = true;
     }
     const { bounds, axesVisible } = readEuclidianViewState(api);
+    const macros = readMacros();
     return {
       sceneVersion,
       mode,
@@ -1654,6 +1636,7 @@ export function createAgenticBridge(
       bounds,
       objectCount: objects.length,
       objects,
+      macros,
     };
   }
 
@@ -1692,6 +1675,7 @@ export function createAgenticBridge(
       axesVisible: snap.axesVisible,
       objectCount: objects.length,
       objects,
+      macros: snap.macros,
     };
   }
 
@@ -1805,6 +1789,11 @@ export function createAgenticBridge(
       !(command.type === "cas.solve" && !payload.plotSolutions) &&
       !(command.type === "cas.differentiate" && !payload.plot);
     const beforeXml = mayMutate ? api.getXML() : null;
+    const beforeMacroXml =
+      mayMutate && (command.type === "io.importGgt" || command.type === "io.importGgb")
+        ? (api.getMacroXML?.() ?? "")
+        : null;
+    const beforeMacroIcons = beforeMacroXml !== null ? new Map(macroIconMap) : null;
     const beforeSymbolicLatex = mayMutate ? new Map(symbolicLatexMap) : null;
     const beforeCasResults = mayMutate ? new Map(casResultMap) : null;
 
@@ -1844,6 +1833,20 @@ export function createAgenticBridge(
         } else {
           if (beforeSymbolicLatex) restoreSymbolicLatexMap(beforeSymbolicLatex);
           if (beforeCasResults) restoreCasResultMap(beforeCasResults);
+        }
+        if (beforeMacroXml !== null && (api.getMacroXML?.() ?? "") !== beforeMacroXml) {
+          try {
+            api.removeAllMacros?.();
+            const restoredInner = extractInnerMacrosXml(beforeMacroXml);
+            if (restoredInner) {
+              api.addMacroXML?.(restoredInner);
+            }
+          } catch {
+            // Best-effort macro rollback
+          }
+        }
+        if (beforeMacroIcons) {
+          restoreMacroIconMap(beforeMacroIcons);
         }
         result.changed = false;
       } else if (result.changed) {
@@ -1984,7 +1987,7 @@ export function createAgenticBridge(
           if (typeof item !== "string" || !item.trim()) {
             return makeError(cmd, "INVALID_COMMAND", "Each command must be a non-empty string");
           }
-          const casCall = parseCasCall(item);
+          const casCall = mightBeCasCall(item) ? await parseCasCall(item) : null;
           if (casCall) {
             const casRes = await evaluateParsedCasCall(
               item,
@@ -2047,7 +2050,7 @@ export function createAgenticBridge(
             ? payload.targetName.trim()
             : undefined;
 
-        const casCall = parseCasCall(latex);
+        const casCall = mightBeCasCall(latex) ? await parseCasCall(latex) : null;
         if (casCall) {
           const beforeTargetDef =
             targetName && api.exists(targetName) ? getDefinitionSignature(targetName) : undefined;
@@ -2539,7 +2542,7 @@ export function createAgenticBridge(
         }
 
         const currentXml = api.getXML(name) || "";
-        const existingSlider = parseSliderFromXml(
+        const existingSlider = parseSliderXml(
           currentXml,
           explicitSliderSteps.get(name),
           animatingSliders.has(name),
@@ -2560,7 +2563,7 @@ export function createAgenticBridge(
           );
         }
 
-        const updatedXml = patchSliderXml(currentXml, {
+        const updatedXml = patchSliderElementXml(currentXml, {
           min: nextMin,
           max: nextMax,
           step: nextExplicitStep ?? CONTINUOUS_GGB_STEP,
@@ -3008,11 +3011,45 @@ export function createAgenticBridge(
         };
 
       case "io.importGgb": {
-        if (typeof payload.base64 !== "string" || !payload.base64.trim()) {
+        const rawBase64 = typeof payload.base64 === "string" ? payload.base64.trim() : "";
+        if (!rawBase64) {
           return makeError(cmd, "INVALID_PAYLOAD", "io.importGgb requires non-empty 'base64'", "base64");
         }
+
+        let inspected: InspectedGgbArchive;
+        try {
+          inspected = inspectGgbArchive(rawBase64);
+        } catch (err) {
+          return makeError(
+            cmd,
+            "INVALID_ARCHIVE",
+            err instanceof Error ? err.message : String(err),
+            "base64",
+          );
+        }
+
+        // If a .ggt custom tool archive is passed to io.importGgb, import macros non-destructively
+        if (inspected.kind === "ggt") {
+          const macroRes = importMacrosFromArchive(cmd, inspected);
+          if (!macroRes.ok) {
+            return macroRes;
+          }
+          return {
+            ok: true,
+            commandId: cmd.id,
+            type: cmd.type,
+            changed: true,
+            sceneVersion,
+            data: snapshot(),
+          };
+        }
+
         clearAllSliderAnimations();
         explicitSliderSteps.clear();
+        macroIconMap.clear();
+        mergeMacroIcons(inspected.icons);
+
+        const normalizedBase64 = normalizeArchiveBase64(rawBase64);
         await new Promise<void>((resolve) => {
           let settled = false;
           const finish = () => {
@@ -3022,11 +3059,24 @@ export function createAgenticBridge(
             resolve();
           };
           const timer = setTimeout(finish, 400);
-          api.setBase64(payload.base64 as string, finish);
+          api.setBase64(normalizedBase64, finish);
         });
         symbolicLatexMap.clear();
         casResultMap.clear();
         sliderMetaCache.clear();
+
+        // Ensure embedded macros inside .ggb are surfaced even if setBase64 did not register them
+        if (inspected.macroXml && typeof api.addMacroXML === "function" && readMacros().length === 0) {
+          const innerMacros = extractInnerMacrosXml(inspected.macroXml);
+          if (innerMacros) {
+            try {
+              api.addMacroXML(innerMacros);
+            } catch {
+              // Best-effort embedded macro registration
+            }
+          }
+        }
+
         return {
           ok: true,
           commandId: cmd.id,
@@ -3035,6 +3085,41 @@ export function createAgenticBridge(
           sceneVersion,
           data: snapshot(),
         };
+      }
+
+      case "io.importGgt": {
+        const rawInput =
+          typeof payload.base64 === "string" && payload.base64.trim()
+            ? payload.base64.trim()
+            : typeof payload.xml === "string" && payload.xml.trim()
+              ? payload.xml.trim()
+              : "";
+        if (!rawInput) {
+          return makeError(
+            cmd,
+            "INVALID_PAYLOAD",
+            "io.importGgt requires non-empty 'base64' (or raw macro 'xml')",
+            "base64",
+          );
+        }
+
+        if (rawInput.startsWith("<")) {
+          return importMacrosFromRawXml(cmd, rawInput);
+        }
+
+        let inspected: InspectedGgbArchive;
+        try {
+          inspected = inspectGgbArchive(rawInput);
+        } catch (err) {
+          return makeError(
+            cmd,
+            "INVALID_ARCHIVE",
+            err instanceof Error ? err.message : String(err),
+            "base64",
+          );
+        }
+
+        return importMacrosFromArchive(cmd, inspected);
       }
 
       case "io.exportSvg": {
@@ -3145,9 +3230,12 @@ export function createAgenticBridge(
         if (solved.solutions.length === 0 && solved.numericSolutions.length === 0) {
           const numericRoots = numericSolveFallbackInGeoGebra(latex, solved.variable);
           if (numericRoots.length > 0) {
+            const formattedRoots = numericRoots.map(formatCompactNumber);
             solved = {
               ...solved,
-              solutions: numericRoots.map(formatCompactNumber),
+              solutions: formattedRoots,
+              displaySolutions: formattedRoots,
+              solutionJsons: numericRoots,
               numericSolutions: numericRoots,
             };
           }
@@ -3238,7 +3326,7 @@ export function createAgenticBridge(
           };
         }
 
-        const ggbBody = normalizeCasLatexForGeoGebra(diff.latex);
+        const ggbBody = diff.ggbLatex;
         const evalExpr = name ? `${name}(${diff.variable}) = ${ggbBody}` : ggbBody;
         const evalOut = evalLatexAndCollectLabels(evalExpr, 0);
         if (!evalOut.ok) {
@@ -3496,6 +3584,7 @@ export function createAgenticBridge(
       importXml: (xml) => execute({ type: "io.importXml", payload: { xml } }),
       exportGgb: () => execute({ type: "io.exportGgb" }),
       importGgb: (base64) => execute({ type: "io.importGgb", payload: { base64 } }),
+      importGgt: (base64) => execute({ type: "io.importGgt", payload: { base64 } }),
       exportSvg: () => execute({ type: "io.exportSvg" }),
     },
     cas: {
@@ -3552,6 +3641,7 @@ export function createAgenticBridge(
       symbolicLatexMap.clear();
       casResultMap.clear();
       sliderMetaCache.clear();
+      macroIconMap.clear();
       undoStack.length = 0;
       redoStack.length = 0;
       onDestroy();

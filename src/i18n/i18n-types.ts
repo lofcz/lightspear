@@ -215,6 +215,26 @@ type RootTranslation = {
 		 * E​x​p​o​r​t​ ​P​N​G
 		 */
 		exportPng: string
+		/**
+		 * I​m​p​o​r​t​ ​.​g​g​b​ ​/​ ​.​g​g​t
+		 */
+		importFile: string
+		/**
+		 * D​r​o​p​ ​a​ ​.​g​g​b​ ​c​o​n​s​t​r​u​c​t​i​o​n​ ​o​r​ ​.​g​g​t​ ​c​u​s​t​o​m​ ​t​o​o​l
+		 */
+		dropFileHint: string
+		/**
+		 * U​n​s​u​p​p​o​r​t​e​d​ ​f​i​l​e​ ​t​y​p​e​.​ ​U​s​e​ ​.​g​g​b​,​ ​.​g​g​t​,​ ​o​r​ ​.​x​m​l​.
+		 */
+		importUnsupported: string
+		/**
+		 * C​o​u​l​d​ ​n​o​t​ ​i​m​p​o​r​t​ ​f​i​l​e
+		 */
+		importFailed: string
+		/**
+		 * D​i​s​m​i​s​s
+		 */
+		dismiss: string
 	}
 	tools: {
 		groups: {
@@ -238,6 +258,10 @@ type RootTranslation = {
 			 * M​e​a​s​u​r​e​ ​&​ ​T​r​a​n​s​f​o​r​m
 			 */
 			measure: string
+			/**
+			 * C​u​s​t​o​m​ ​t​o​o​l​s
+			 */
+			custom: string
 		}
 		move: {
 			/**
@@ -764,6 +788,26 @@ export type TranslationFunctions = {
 		 * Export PNG
 		 */
 		exportPng: () => LocalizedString
+		/**
+		 * Import .ggb / .ggt
+		 */
+		importFile: () => LocalizedString
+		/**
+		 * Drop a .ggb construction or .ggt custom tool
+		 */
+		dropFileHint: () => LocalizedString
+		/**
+		 * Unsupported file type. Use .ggb, .ggt, or .xml.
+		 */
+		importUnsupported: () => LocalizedString
+		/**
+		 * Could not import file
+		 */
+		importFailed: () => LocalizedString
+		/**
+		 * Dismiss
+		 */
+		dismiss: () => LocalizedString
 	}
 	tools: {
 		groups: {
@@ -787,6 +831,10 @@ export type TranslationFunctions = {
 			 * Measure & Transform
 			 */
 			measure: () => LocalizedString
+			/**
+			 * Custom tools
+			 */
+			custom: () => LocalizedString
 		}
 		move: {
 			/**

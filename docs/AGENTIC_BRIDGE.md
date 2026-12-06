@@ -2,7 +2,7 @@
 
 `LightspearController` provides a typed, serialized command and inspection bridge over the WebSimple math engine. Host applications and AI agents use it for deterministic scene reads, mutations, atomic batches, 60fps parameter updates, and visual/XML/SVG/GGB exports.
 
-The canonical command registry lives in `src/bridge/createAgenticBridge.ts` (`COMMAND_DOCS`), mirrored in `lightspear/agentic-manifest.json` (`38` commands across `9` domains: `scene`, `objects`, `geometry`, `sliders`, `tools`, `view`, `history`, `io`, `cas`).
+The canonical command registry lives in `src/bridge/createAgenticBridge.ts` (`COMMAND_DOCS`), mirrored in `lightspear/agentic-manifest.json` (`39` commands across `9` domains: `scene`, `objects`, `geometry`, `sliders`, `tools`, `view`, `history`, `io`, `cas`).
 
 ## Controller Surface
 
@@ -126,8 +126,8 @@ For interactive slider drags, animations, or per-frame reads where XML serializa
 
 | Command | Mutates | Payload | Result `data` |
 | --- | --- | --- | --- |
-| `scene.get` | `false` | — | `LightspearSceneSnapshot` (`sceneVersion`, `mode`, `gridVisible`, `axesVisible`, `bounds`, `objectCount`, `objects`) |
-| `scene.summary` | `false` | — | `LightspearSceneSummary` (compact LLM-friendly list with `name`, `type`, `expression`, `value?`, `coords?`, `visible`, `color`, `slider?`) |
+| `scene.get` | `false` | — | `LightspearSceneSnapshot` (`sceneVersion`, `mode`, `gridVisible`, `axesVisible`, `bounds`, `objectCount`, `objects`, `macros`) |
+| `scene.summary` | `false` | — | `LightspearSceneSummary` (compact LLM-friendly list with `name`, `type`, `expression`, `value?`, `coords?`, `visible`, `color`, `slider?`, plus `macros`) |
 | `scene.clear` | `true` | — | Empty `LightspearSceneSnapshot` |
 
 ### `objects` (8 commands)
@@ -218,6 +218,9 @@ Key `EuclidianMode` constants (exported from `lightspear` / `lightspear/embed`):
 | `ANGULAR_BISECTOR` | `9` | `TRANSLATE_VIEW` | `40` | `POLYGON` | `16` |
 | `CIRCLE_TWO_POINTS` | `10` | `ZOOM_IN` | `41` | `RAY` | `18` |
 | `CIRCLE_THREE_POINTS` | `11` | `TANGENTS` | `13` | `TEXT` | `17` |
+| `MACRO_MODE_ID_OFFSET` | `100001` | — | — | — | — |
+
+Custom macro tools loaded from `.ggt` or `.ggb` archives use mode IDs starting at `EuclidianMode.MACRO_MODE_ID_OFFSET + index` (`100001 + index`), reported in `snapshot.macros`.
 
 ### `view` (8 commands)
 
@@ -239,7 +242,7 @@ Key `EuclidianMode` constants (exported from `lightspear` / `lightspear/embed`):
 | `history.undo` | `true` | — | `LightspearSceneSnapshot` |
 | `history.redo` | `true` | — | `LightspearSceneSnapshot` |
 
-### `io` (5 commands)
+### `io` (6 commands)
 
 | Command | Mutates | Payload | Result `data` |
 | --- | --- | --- | --- |
@@ -247,7 +250,12 @@ Key `EuclidianMode` constants (exported from `lightspear` / `lightspear/embed`):
 | `io.importXml` | `true` | `{ xml: string }` | `LightspearSceneSnapshot` |
 | `io.exportGgb` | `false` | — | `{ base64: string }` |
 | `io.importGgb` | `true` | `{ base64: string }` | `LightspearSceneSnapshot` |
+| `io.importGgt` | `true` | `{ base64: string }` | `{ macros: LightspearMacroTool[], addedCount: number }` |
 | `io.exportSvg` | `false` | `{ timeoutMs?: number }` (default `5000`) | `{ svg: string }` |
+
+Notes:
+- `io.importGgt` unpacks a base64-encoded `.ggt` archive (or raw `<macro>` XML), extracts embedded tool icons, and registers the custom tools non-destructively without clearing existing scene objects.
+- `io.importGgb` inspects the ZIP archive first: if a `.ggt` archive (containing `geogebra_macro.xml` without `geogebra.xml`) is passed, it automatically routes to the non-destructive macro import path; for `.ggb` constructions, embedded macro icons and custom tools are extracted and surfaced in `snapshot.macros`.
 
 ## Events (`subscribe`)
 
@@ -258,6 +266,6 @@ Key `EuclidianMode` constants (exported from `lightspear` / `lightspear/embed`):
 
 ## Error & Warning Codes
 
-Errors: `UNSUPPORTED_COMMAND`, `EXECUTION_ERROR`, `INVALID_PAYLOAD`, `NOT_FOUND`, `INVALID_COMMAND`, `EVAL_FAILED`, `EVAL_LATEX_FAILED`, `EVAL_MATHML_FAILED`, `INVALID_COLOR`, `RENAME_FAILED`, `CONSTRUCT_FAILED`, `MEASURE_FAILED`, `SLIDER_CREATE_FAILED`, `INVALID_TARGET`, `INVALID_BOUNDS`, `UNSUPPORTED_OPERATION`, `BATCH_SKIPPED`.
+Errors: `UNSUPPORTED_COMMAND`, `EXECUTION_ERROR`, `INVALID_PAYLOAD`, `NOT_FOUND`, `INVALID_COMMAND`, `EVAL_FAILED`, `EVAL_LATEX_FAILED`, `EVAL_MATHML_FAILED`, `INVALID_COLOR`, `RENAME_FAILED`, `CONSTRUCT_FAILED`, `MEASURE_FAILED`, `SLIDER_CREATE_FAILED`, `INVALID_TARGET`, `INVALID_BOUNDS`, `INVALID_ARCHIVE`, `INVALID_GGT`, `IMPORT_GGT_FAILED`, `UNSUPPORTED_OPERATION`, `BATCH_SKIPPED`.
 
 Warnings: `BATCH_ROLLED_BACK`.

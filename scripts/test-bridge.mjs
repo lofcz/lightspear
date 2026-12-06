@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
+import { strToU8, zipSync } from "fflate";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -60,8 +61,54 @@ function loadDiskManifest() {
   return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 }
 
+// 1x1 PNG (indigo pixel) for synthesized .ggt macro icon
+const SAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+function synthesizeMidCircleGgtBase64() {
+  const macroXml = `<?xml version="1.0" encoding="utf-8"?>
+<geogebra format="5.0">
+<macro cmdName="MidCircle" toolName="Midpoint Circle" toolHelp="Select two points" iconFile="midcircle.png" showInToolBar="true" copyCaptions="false">
+<macroInput a0="A" a1="B"/>
+<macroOutput a0="c"/>
+<construction title="" author="" date="">
+  <element type="point" label="A">
+    <show object="true" label="true"/>
+    <coords x="0" y="0" z="1"/>
+  </element>
+  <element type="point" label="B">
+    <show object="true" label="true"/>
+    <coords x="4" y="0" z="1"/>
+  </element>
+  <command name="Midpoint">
+    <input a0="A" a1="B"/>
+    <output a0="M"/>
+  </command>
+  <element type="point" label="M">
+    <show object="true" label="true"/>
+  </element>
+  <command name="Circle">
+    <input a0="M" a1="A"/>
+    <output a0="c"/>
+  </command>
+  <element type="conic" label="c">
+    <show object="true" label="true"/>
+  </element>
+</construction>
+</macro>
+</geogebra>`;
+
+  const pngBytes = new Uint8Array(Buffer.from(SAMPLE_PNG_BASE64, "base64"));
+  const zipBytes = zipSync({
+    "geogebra_macro.xml": strToU8(macroXml),
+    "midcircle.png": pngBytes,
+  });
+  return Buffer.from(zipBytes).toString("base64");
+}
+
 const EuclidianMode = loadEuclidianModeFromSource();
 const diskManifest = loadDiskManifest();
+const sampleGgtBase64 = synthesizeMidCircleGgtBase64();
 
 // Pre-browser static contract assertions on EuclidianMode constants
 const staticFailures = [];
@@ -78,6 +125,10 @@ assertStatic(EuclidianMode.ROOTS === 76, `Expected EuclidianMode.ROOTS === 76, g
 assertStatic(
   EuclidianMode.EXTREMUM === 75,
   `Expected EuclidianMode.EXTREMUM === 75, got ${EuclidianMode.EXTREMUM}`,
+);
+assertStatic(
+  EuclidianMode.MACRO_MODE_ID_OFFSET === 100001,
+  `Expected EuclidianMode.MACRO_MODE_ID_OFFSET === 100001, got ${EuclidianMode.MACRO_MODE_ID_OFFSET}`,
 );
 
 if (staticFailures.length > 0) {
@@ -125,7 +176,7 @@ try {
   await page.waitForTimeout(400);
 
   const suiteReport = await page.evaluate(
-    async ({ euclidianMode, expectedManifest }) => {
+    async ({ euclidianMode, expectedManifest, ggtBase64 }) => {
       const ctrl = window.__lightspear;
       const results = [];
 
@@ -167,8 +218,16 @@ try {
           JSON.stringify(domains) === JSON.stringify(expectedDomains),
           `domains mismatch: ${JSON.stringify(domains)}`,
         );
-        assert(docs.length === 38, `expected 38 command docs, got ${docs.length}`);
-        assert(manifest.commands.length === 38, `expected 38 manifest commands, got ${manifest.commands.length}`);
+        assert(docs.length === 39, `expected 39 command docs, got ${docs.length}`);
+        assert(manifest.commands.length === 39, `expected 39 manifest commands, got ${manifest.commands.length}`);
+        assert(
+          docs.some((d) => d.type === "io.importGgt"),
+          "command docs missing io.importGgt",
+        );
+        assert(
+          manifest.commands.some((c) => c.type === "io.importGgt"),
+          "manifest commands missing io.importGgt",
+        );
 
         for (const d of docs) {
           const desc = ctrl.describe(d.type);
@@ -665,6 +724,95 @@ try {
         };
       });
 
+      // 10b. GGT custom macro tools: non-destructive io.importGgt, execution, setMode(100001), io.importGgb auto-route
+      await runTest("ggt: non-destructive io.importGgt, MidCircle eval, setMode(100001), importGgb auto-route", async () => {
+        await ctrl.scene.clear();
+        const setupRes = await ctrl.objects.eval(["A = (0, 0)", "B = (4, 0)", "KeepPt = (2, 3)"]);
+        assert(setupRes.ok, "Failed to seed non-empty scene before io.importGgt");
+        const countBefore = ctrl.getState().objectCount;
+        assert(countBefore >= 3, `Expected >= 3 objects before importGgt, got ${countBefore}`);
+
+        // Non-destructive .ggt import
+        const impGgt = await ctrl.io.importGgt(ggtBase64);
+        assert(impGgt.ok, `io.importGgt failed: ${JSON.stringify(impGgt.errors)}`);
+
+        // Existing scene objects must be preserved
+        assert((await ctrl.objects.get("A")).ok, "Existing point A was wiped by io.importGgt");
+        assert((await ctrl.objects.get("B")).ok, "Existing point B was wiped by io.importGgt");
+        assert((await ctrl.objects.get("KeepPt")).ok, "Existing point KeepPt was wiped by io.importGgt");
+
+        const stateAfterGgt = ctrl.getState();
+        const findMidCircle = (list) =>
+          Array.isArray(list) ? list.find((m) => m.cmdName === "MidCircle") : undefined;
+
+        const macroFromRes = findMidCircle(impGgt.data?.macros);
+        const macroFromState = findMidCircle(stateAfterGgt.macros);
+        assert(macroFromRes, `MidCircle missing from io.importGgt result: ${JSON.stringify(impGgt.data)}`);
+        assert(macroFromState, `MidCircle missing from controller.getState().macros: ${JSON.stringify(stateAfterGgt.macros)}`);
+
+        for (const [label, macro] of [
+          ["res.data.macros", macroFromRes],
+          ["getState().macros", macroFromState],
+        ]) {
+          assert(
+            macro.mode === 100001 && macro.mode === euclidianMode.MACRO_MODE_ID_OFFSET,
+            `${label}: expected mode === 100001, got ${macro.mode}`,
+          );
+          assert(macro.cmdName === "MidCircle", `${label}: expected cmdName 'MidCircle', got ${macro.cmdName}`);
+          assert(
+            macro.toolName === "Midpoint Circle",
+            `${label}: expected toolName 'Midpoint Circle', got ${macro.toolName}`,
+          );
+          assert(
+            typeof macro.iconDataUrl === "string" && macro.iconDataUrl.startsWith("data:image/png;base64,"),
+            `${label}: expected PNG data URL iconDataUrl, got ${macro.iconDataUrl}`,
+          );
+        }
+
+        // Execute the custom macro tool via objects.eval
+        const evalMacro = await ctrl.objects.eval("MidCircle(A, B)");
+        assert(
+          evalMacro.ok && Array.isArray(evalMacro.data?.labels) && evalMacro.data.labels.length >= 1,
+          `MidCircle(A, B) execution failed: ${JSON.stringify(evalMacro)}`,
+        );
+        const createdCircleName = evalMacro.data.labels[0];
+        const createdCircle = await ctrl.objects.get(createdCircleName);
+        assert(
+          createdCircle.ok &&
+            (createdCircle.data.type === "circle" || createdCircle.data.type === "conic") &&
+            createdCircle.data.valueString.includes("= 4"),
+          `Expected MidCircle(A, B) to create a circle of radius 2 (r^2=4), got: ${JSON.stringify(createdCircle)}`,
+        );
+
+        // Switch cleanly to the custom macro mode (100001)
+        const modeRes = await ctrl.tools.setMode(100001);
+        assert(modeRes.ok && modeRes.data.mode === 100001, `tools.setMode(100001) failed: ${JSON.stringify(modeRes)}`);
+        assert(ctrl.api.getMode() === 100001, `api.getMode() expected 100001, got ${ctrl.api.getMode()}`);
+        await ctrl.tools.setMode(euclidianMode.MOVE);
+
+        // Passing a .ggt archive to io.importGgb must auto-route non-destructively without wiping the scene
+        const autoRouted = await ctrl.io.importGgb(ggtBase64);
+        assert(autoRouted.ok, `io.importGgb(.ggt) auto-route failed: ${JSON.stringify(autoRouted.errors)}`);
+        assert((await ctrl.objects.get("A")).ok, "Point A wiped when passing .ggt to io.importGgb");
+        assert((await ctrl.objects.get("B")).ok, "Point B wiped when passing .ggt to io.importGgb");
+        assert((await ctrl.objects.get("KeepPt")).ok, "KeepPt wiped when passing .ggt to io.importGgb");
+        assert(
+          (await ctrl.objects.get(createdCircleName)).ok,
+          `Created macro output ${createdCircleName} wiped when passing .ggt to io.importGgb`,
+        );
+        const macroAfterAutoRoute = findMidCircle(autoRouted.data?.macros);
+        assert(
+          macroAfterAutoRoute && macroAfterAutoRoute.mode === 100001,
+          `MidCircle missing after io.importGgb(.ggt): ${JSON.stringify(autoRouted.data?.macros)}`,
+        );
+
+        return {
+          macroMode: macroFromState.mode,
+          createdCircle: createdCircleName,
+          preservedObjects: ctrl.getState().objectCount,
+        };
+      });
+
       // 11. Tools domain: tools.setMode verifying fixed EuclidianMode constants + subscribe events
       await runTest("tools: setMode verifying fixed EuclidianMode constants & subscribe", async () => {
         const receivedModes = [];
@@ -737,17 +885,96 @@ try {
           `transparent Solve missing evaluatedValue: ${JSON.stringify(solveObj)}`,
         );
 
+        // AST scene-function solving: f(x) = x^2 - 4 -> Solve(f(x) = 0)
+        const fnDefRes = await ctrl.objects.evalLatex("f(x) = x^2 - 4");
+        assert(fnDefRes.ok, `Scene function f(x) = x^2 - 4 failed: ${JSON.stringify(fnDefRes.errors)}`);
+        const sceneSolveCas = await ctrl.cas.solve({ latex: "f(x) = 0" });
+        assert(
+          sceneSolveCas.ok &&
+            Array.isArray(sceneSolveCas.data?.numericSolutions) &&
+            sceneSolveCas.data.numericSolutions.length === 2 &&
+            Math.abs(sceneSolveCas.data.numericSolutions[0] - -2) < 1e-6 &&
+            Math.abs(sceneSolveCas.data.numericSolutions[1] - 2) < 1e-6,
+          `cas.solve(f(x)=0) failed: ${JSON.stringify(sceneSolveCas)}`,
+        );
+        const transparentSceneSolve = await ctrl.objects.evalLatex("Solve(f(x) = 0)");
+        assert(
+          transparentSceneSolve.ok,
+          `transparent Solve(f(x) = 0) failed: ${JSON.stringify(transparentSceneSolve.errors)}`,
+        );
+        const sceneSolveObj = transparentSceneSolve.data?.objects?.[0];
+        assert(
+          Boolean(
+            sceneSolveObj?.evaluatedValue &&
+              sceneSolveObj.evaluatedValue.includes("-2") &&
+              sceneSolveObj.evaluatedValue.includes("2"),
+          ),
+          `transparent Solve(f(x) = 0) unexpected evaluatedValue: ${JSON.stringify(sceneSolveObj)}`,
+        );
+
+        // Transparent Factor(x^2 - 9), Expand((x + 1)^3), Simplify(\frac{x^2 - 1}{x - 1})
+        const transparentFactor = await ctrl.objects.evalLatex("Factor(x^2 - 9)");
+        assert(transparentFactor.ok, `transparent Factor failed: ${JSON.stringify(transparentFactor.errors)}`);
+        const factorObj = transparentFactor.data?.objects?.[0];
+        assert(
+          Boolean(
+            factorObj?.evaluatedValue &&
+              factorObj.evaluatedValue.includes("x - 3") &&
+              factorObj.evaluatedValue.includes("x + 3"),
+          ),
+          `transparent Factor unexpected evaluatedValue: ${JSON.stringify(factorObj)}`,
+        );
+
+        const transparentExpand = await ctrl.objects.evalLatex("Expand((x + 1)^3)");
+        assert(transparentExpand.ok, `transparent Expand failed: ${JSON.stringify(transparentExpand.errors)}`);
+        const expandObj = transparentExpand.data?.objects?.[0];
+        assert(
+          Boolean(
+            expandObj?.evaluatedValue &&
+              expandObj.evaluatedValue.includes("x^3") &&
+              expandObj.evaluatedValue.includes("3x^2") &&
+              expandObj.evaluatedValue.includes("3x"),
+          ),
+          `transparent Expand unexpected evaluatedValue: ${JSON.stringify(expandObj)}`,
+        );
+
+        const transparentSimplify = await ctrl.objects.evalLatex("Simplify(\\frac{x^2 - 1}{x - 1})");
+        assert(transparentSimplify.ok, `transparent Simplify failed: ${JSON.stringify(transparentSimplify.errors)}`);
+        const simplifyObj = transparentSimplify.data?.objects?.[0];
+        assert(
+          Boolean(simplifyObj?.evaluatedValue && simplifyObj.evaluatedValue.includes("x + 1")),
+          `transparent Simplify unexpected evaluatedValue: ${JSON.stringify(simplifyObj)}`,
+        );
+
+        // ReDoS immunity: 50,000-char pathological inputs must reject swiftly without catastrophic backtracking
+        const tRedos0 = performance.now();
+        const redosRes = await ctrl.objects.evalLatex("(".repeat(50_000));
+        const redosMs = performance.now() - tRedos0;
+        assert(!redosRes.ok, "Expected malformed 50k '(' input to be rejected");
+        assert(redosMs < 2000, `ReDoS check took too long (${redosMs.toFixed(1)}ms)`);
+
+        const tRedosCas0 = performance.now();
+        const redosCasRes = await ctrl.objects.evalLatex("Solve" + "(".repeat(50_000));
+        const redosCasMs = performance.now() - tRedosCas0;
+        assert(!redosCasRes.ok, "Expected malformed 50k 'Solve((...' input to be rejected");
+        assert(redosCasMs < 2000, `ReDoS CAS-prefix check took too long (${redosCasMs.toFixed(1)}ms)`);
+
         return {
           roots: solveRes.data.numericSolutions,
-          factored: factorRes.data.latex,
+          sceneFunctionRoots: sceneSolveCas.data.numericSolutions,
+          factored: factorObj.evaluatedValue,
+          expanded: expandObj.evaluatedValue,
+          simplified: simplifyObj.evaluatedValue,
           evaluated: evalRes.data.numeric,
           transparentValue: solveObj.evaluatedValue,
+          redosMs: Number(redosMs.toFixed(1)),
+          redosCasMs: Number(redosCasMs.toFixed(1)),
         };
       });
 
       return results;
     },
-    { euclidianMode: EuclidianMode, expectedManifest: diskManifest },
+    { euclidianMode: EuclidianMode, expectedManifest: diskManifest, ggtBase64: sampleGgtBase64 },
   );
 
   for (const r of suiteReport) {

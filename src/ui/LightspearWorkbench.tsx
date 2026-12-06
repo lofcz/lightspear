@@ -1,7 +1,8 @@
-import React, { memo, useCallback, useEffect, useRef } from "react";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {
+  AlertCircle,
   BookOpen,
   Check,
   ChevronDown,
@@ -17,9 +18,12 @@ import {
   Plus,
   Redo2,
   Settings,
+  Sparkles,
   Trash2,
   Undo2,
+  Upload,
   Wrench,
+  X,
 } from "lucide-react";
 import "mathlive";
 import { EuclidianMode } from "../engine/types";
@@ -28,7 +32,12 @@ import { getComputeEngine } from "../cas/cortexCas";
 import type { LightspearBridgeEvent, LightspearController } from "../bridge/types";
 import { useI18nContext } from "../i18n/i18n-react";
 import { SUPPORTED_LOCALES, type Locales } from "../i18n/locale";
-import { useActiveMode, useLightspearStore } from "../store/useLightspearStore";
+import {
+  useActiveMode,
+  useImportError,
+  useLightspearStore,
+  useMacros,
+} from "../store/useLightspearStore";
 import {
   DEMO_PRESETS,
   findToolByMode,
@@ -125,7 +134,10 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
 
     // Keep cursor synced imperatively without ever re-rendering CanvasHost
     const applyCursor = (mode: number) => {
-      el.style.cursor = findToolByMode(mode)?.cursor ?? "default";
+      el.style.cursor =
+        mode >= EuclidianMode.MACRO_MODE_ID_OFFSET
+          ? "crosshair"
+          : (findToolByMode(mode)?.cursor ?? "default");
     };
     applyCursor(useLightspearStore.getState().activeMode);
     const unsubCursor = useLightspearStore.subscribe((state, prev) => {
@@ -241,12 +253,14 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
 interface WorkbenchHeaderProps {
   locale: Locales;
   onLocaleChange: (locale: Locales) => void;
+  onImportFile: () => void;
   onExportGgb: () => void;
 }
 
 const WorkbenchHeader = memo(function WorkbenchHeader({
   locale,
   onLocaleChange,
+  onImportFile,
   onExportGgb,
 }: WorkbenchHeaderProps) {
   const { LL } = useI18nContext();
@@ -378,6 +392,26 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+
+        <Tooltip.Root>
+          <Tooltip.Trigger asChild>
+            <button
+              type="button"
+              className="ls-header-btn ls-header-icon-btn"
+              aria-label={LL.settings.importFile()}
+              disabled={!isReady}
+              onClick={onImportFile}
+            >
+              <Upload size={15} />
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Content className="ls-tooltip" side="bottom" sideOffset={6}>
+              {LL.settings.importFile()}
+              <Tooltip.Arrow className="ls-tooltip-arrow" />
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        </Tooltip.Root>
 
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
@@ -698,9 +732,11 @@ const CanvasStatusOverlay = memo(function CanvasStatusOverlay() {
 });
 
 const CanvasFloatingControls = memo(function CanvasFloatingControls({
+  onImportFile,
   onExportGgb,
   onExportPng,
 }: {
+  onImportFile: () => void;
   onExportGgb: () => void;
   onExportPng: () => void;
 }) {
@@ -709,7 +745,11 @@ const CanvasFloatingControls = memo(function CanvasFloatingControls({
 
   return (
     <div className="ls-canvas-controls">
-      <GraphSettingsPopover onExportGgb={onExportGgb} onExportPng={onExportPng}>
+      <GraphSettingsPopover
+        onImportFile={onImportFile}
+        onExportGgb={onExportGgb}
+        onExportPng={onExportPng}
+      >
         <button
           type="button"
           className="ls-float-btn"
@@ -806,12 +846,77 @@ const CanvasFloatingControls = memo(function CanvasFloatingControls({
   );
 });
 
+const ImportErrorToast = memo(function ImportErrorToast() {
+  const { LL } = useI18nContext();
+  const importError = useImportError();
+
+  useEffect(() => {
+    if (!importError) return;
+    const timer = window.setTimeout(() => {
+      if (useLightspearStore.getState().importError === importError) {
+        useLightspearStore.getState().setImportError(null);
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [importError]);
+
+  if (!importError) return null;
+
+  return (
+    <div className="ls-import-toast" role="alert" aria-live="assertive">
+      <AlertCircle size={15} className="ls-import-toast-icon" aria-hidden="true" />
+      <span className="ls-import-toast-text" title={importError}>
+        {importError}
+      </span>
+      <button
+        type="button"
+        className="ls-import-toast-close"
+        aria-label={LL.settings.dismiss()}
+        onClick={() => useLightspearStore.getState().setImportError(null)}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+});
+
 const ActiveToolHintPill = memo(function ActiveToolHintPill() {
   const { LL } = useI18nContext();
   const isReady = useLightspearStore((s) => s.status === "ready");
   const activeMode = useActiveMode();
+  const macros = useMacros();
 
   if (!isReady || activeMode === EuclidianMode.MOVE) return null;
+
+  if (activeMode >= EuclidianMode.MACRO_MODE_ID_OFFSET) {
+    const activeMacro = macros.find((m) => m.mode === activeMode);
+    if (!activeMacro) return null;
+    const macroLabel = activeMacro.toolName || activeMacro.cmdName;
+    return (
+      <div className="ls-tool-hint-pill" role="status" aria-live="polite">
+        {activeMacro.iconDataUrl ? (
+          <img
+            src={activeMacro.iconDataUrl}
+            alt=""
+            width={16}
+            height={16}
+            className="ls-tool-hint-custom-icon"
+          />
+        ) : (
+          <Sparkles size={15} className="ls-geo-custom-fallback" aria-hidden="true" />
+        )}
+        <span className="ls-tool-hint-label">{macroLabel}</span>
+        {activeMacro.toolHelp && (
+          <>
+            <span className="ls-tool-hint-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="ls-tool-hint-text">{activeMacro.toolHelp}</span>
+          </>
+        )}
+      </div>
+    );
+  }
 
   const activeTool = findToolByMode(activeMode);
   if (!activeTool) return null;
@@ -828,6 +933,10 @@ const ActiveToolHintPill = memo(function ActiveToolHintPill() {
   );
 });
 
+function hasDraggedFiles(e: React.DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+}
+
 /* ============================================================================
  * Main Workbench Shell
  * ========================================================================== */
@@ -837,11 +946,102 @@ export function LightspearWorkbench({
   locale,
   onLocaleChange,
 }: LightspearWorkbenchProps) {
-  const { setLocale: setI18nLocale } = useI18nContext();
+  const { LL, setLocale: setI18nLocale } = useI18nContext();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   useEffect(() => {
     setI18nLocale(locale);
   }, [locale, setI18nLocale]);
+
+  const handleImportFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+      const store = useLightspearStore.getState();
+      if (store.status !== "ready") return;
+
+      for (const file of list) {
+        const res = await store.importFile(file);
+        if (!res.ok) {
+          if (res.errorCode === "unsupported") {
+            store.setImportError(LL.settings.importUnsupported());
+          } else if (!res.error) {
+            store.setImportError(LL.settings.importFailed());
+          }
+          break;
+        }
+      }
+    },
+    [LL],
+  );
+
+  const triggerFilePicker = useCallback(() => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.value = "";
+    input.click();
+  }, []);
+
+  const handleFileInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files;
+      if (files && files.length > 0) {
+        void handleImportFiles(files);
+      }
+      e.target.value = "";
+    },
+    [handleImportFiles],
+  );
+
+  const handleDragEnter = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  }, []);
+
+  const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        void handleImportFiles(e.dataTransfer.files);
+      }
+    },
+    [handleImportFiles],
+  );
+
+  useEffect(() => {
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+    };
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("blur", resetDrag);
+    };
+  }, []);
 
   // Global keyboard shortcuts (when not typing in inputs, textareas, or math-fields)
   useEffect(() => {
@@ -915,13 +1115,30 @@ export function LightspearWorkbench({
 
   return (
     <div className="ls-shell">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".ggb,.ggt,.xml"
+        className="ls-sr-only-input"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={handleFileInputChange}
+      />
+
       <WorkbenchHeader
         locale={locale}
         onLocaleChange={onLocaleChange}
+        onImportFile={triggerFilePicker}
         onExportGgb={downloadGgb}
       />
 
-      <div className="ls-workspace">
+      <div
+        className="ls-workspace"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         <WorkbenchSidebar />
 
         <main className="ls-stage">
@@ -931,13 +1148,26 @@ export function LightspearWorkbench({
             <CanvasHost assetBaseUrl={assetBaseUrl} />
             <ExpandSidebarButton />
             <CanvasStatusOverlay />
+            <ImportErrorToast />
             <CanvasFloatingControls
+              onImportFile={triggerFilePicker}
               onExportGgb={downloadGgb}
               onExportPng={downloadPng}
             />
             <ActiveToolHintPill />
           </div>
         </main>
+
+        {isDragOver && (
+          <div className="ls-drop-overlay" aria-live="polite">
+            <div className="ls-drop-overlay-card">
+              <span className="ls-drop-overlay-icon" aria-hidden="true">
+                <Upload size={22} />
+              </span>
+              <span className="ls-drop-overlay-text">{LL.settings.dropFileHint()}</span>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

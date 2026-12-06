@@ -937,6 +937,11 @@ math-field::part(virtual-keyboard-toggle) {
   gap: 6px;
 }
 
+.ls-settings-import-row {
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
 .ls-settings-action-btn {
   display: inline-flex;
   align-items: center;
