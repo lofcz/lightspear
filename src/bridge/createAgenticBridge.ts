@@ -55,7 +55,10 @@ import {
 
 export { getComputeEngine };
 
-const BRIDGE_VERSION = "0.1.1";
+declare const __LIGHTSPEAR_VERSION__: string | undefined;
+
+const BRIDGE_VERSION =
+  typeof __LIGHTSPEAR_VERSION__ === "string" ? __LIGHTSPEAR_VERSION__ : "0.0.0-dev";
 
 const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {

@@ -1,5 +1,10 @@
+import fs from "node:fs";
 import { defineConfig } from "@rsbuild/core";
 import { pluginReact } from "@rsbuild/plugin-react";
+
+const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")) as {
+  version: string;
+};
 
 export default defineConfig(({ command }) => {
   const isDev = command === "dev";
@@ -16,6 +21,9 @@ export default defineConfig(({ command }) => {
     source: {
       entry: {
         index: "./src/main.tsx",
+      },
+      define: {
+        __LIGHTSPEAR_VERSION__: JSON.stringify(pkg.version),
       },
     },
     output: {

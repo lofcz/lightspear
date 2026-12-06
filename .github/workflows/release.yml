@@ -59,14 +59,14 @@ jobs:
           bun run i18n:build
           bun run typecheck
 
-      - name: Build embed package
-        run: bun run build:embed
-
       - name: Bump package version
         id: version
         run: |
           npm version "${{ github.event.inputs.release_type }}" --no-git-tag-version
           echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Build embed package
+        run: bun run build:embed
 
       - name: Commit release version and create tag
         run: |
