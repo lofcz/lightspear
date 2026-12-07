@@ -6,6 +6,86 @@ const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url
   version: string;
 };
 
+/** Every embed rule that would otherwise target the host page is re-rooted here. */
+const EMBED_ROOT = ".ls-embed-root";
+/**
+ * Radix portals (tooltips, popovers, dropdowns) render into `document.body`, outside the embed root.
+ * Only namespaced `--ls-*` custom properties are copied onto their wrapper, so host poppers are unaffected.
+ */
+const PORTAL_VARS_SCOPE = "[data-radix-popper-content-wrapper]";
+
+interface PostcssNode {
+  type: string;
+  parent?: PostcssNode;
+  name?: string;
+}
+interface PostcssDecl extends PostcssNode {
+  prop: string;
+  clone(): PostcssDecl;
+}
+interface PostcssRule extends PostcssNode {
+  selectors: string[];
+  cloneBefore(overrides?: Record<string, unknown>): PostcssRule;
+  removeAll(): PostcssRule;
+  append(...nodes: PostcssNode[]): PostcssRule;
+  remove(): void;
+  each(cb: (node: PostcssNode) => void): void;
+}
+interface PostcssRoot {
+  walkRules(cb: (rule: PostcssRule) => void): void;
+}
+
+/** Selectors already namespaced to Lightspear or the engine runtime are left untouched. */
+function isNamespaced(selector: string): boolean {
+  return /^(\.ls-|\.gwt-|\.GeoGebraFrame\b)/.test(selector);
+}
+
+function scopeSelector(selector: string): string {
+  const s = selector.trim();
+  if (isNamespaced(s)) return s;
+  if (s === ":root" || s === "html" || s === "body" || s === "#root") return EMBED_ROOT;
+  if (/^(:root|html|body)\s/.test(s)) return `${EMBED_ROOT} ${s.replace(/^(:root|html|body)\s+/, "")}`;
+  return `${EMBED_ROOT} ${s}`;
+}
+
+function isInsideKeyframes(node: PostcssNode): boolean {
+  for (let p = node.parent; p; p = p.parent) {
+    if (p.type === "atrule" && /keyframes$/i.test(p.name ?? "")) return true;
+  }
+  return false;
+}
+
+/**
+ * PostCSS plugin that confines the workbench stylesheet to `.ls-embed-root` so it never restyles
+ * the host page (`:root`, `*`, `html`, `body`, bare `button`/`input`/`math-field` rules).
+ */
+function scopeLightspearEmbedCss() {
+  return {
+    postcssPlugin: "lightspear-embed-scope",
+    Once(root: PostcssRoot) {
+      root.walkRules((rule) => {
+        if (isInsideKeyframes(rule)) return;
+        const original = rule.selectors;
+
+        if (original.some((sel) => sel.trim() === ":root")) {
+          const vars: PostcssDecl[] = [];
+          rule.each((node) => {
+            if (node.type === "decl" && (node as PostcssDecl).prop.startsWith("--ls-")) {
+              vars.push((node as PostcssDecl).clone());
+            }
+          });
+          if (vars.length > 0) {
+            rule.cloneBefore({ selectors: [PORTAL_VARS_SCOPE] }).removeAll().append(...vars);
+          }
+        }
+
+        rule.selectors = Array.from(new Set(original.map(scopeSelector)));
+      });
+    },
+  };
+}
+scopeLightspearEmbedCss.postcss = true;
+
 export default defineConfig({
   plugins: [pluginReact()],
   source: {
@@ -38,6 +118,9 @@ export default defineConfig({
       optionalDependencies: false,
       peerDependencies: true,
     },
+    // MathLive registers the page-global `<math-field>` element and virtual keyboard; share the
+    // host's copy so static configuration (fontsDirectory) and element identity stay consistent.
+    externals: [/^mathlive(\/.*)?$/],
     filenameHash: false,
     filename: {
       js: "[name].js",
@@ -50,6 +133,9 @@ export default defineConfig({
   },
   tools: {
     htmlPlugin: false,
+    postcss: (_config, { addPlugins }) => {
+      addPlugins(scopeLightspearEmbedCss());
+    },
     rspack(config) {
       config.output ??= {};
       config.output.library = { type: "module" };

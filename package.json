@@ -27,7 +27,9 @@
       "import": "./dist/embed/lightspear-embed.js",
       "default": "./dist/embed/lightspear-embed.js"
     },
-    "./agentic-manifest.json": "./dist/embed/agentic-manifest.json"
+    "./embed.css": "./dist/embed/lightspear-embed.css",
+    "./agentic-manifest.json": "./dist/embed/agentic-manifest.json",
+    "./package.json": "./package.json"
   },
   "author": "Matěj \"lofcz\" Štágl",
   "publishConfig": {

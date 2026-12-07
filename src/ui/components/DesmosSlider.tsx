@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as Slider from "@radix-ui/react-slider";
 import { useI18nContext } from "../../i18n/i18n-react";
+import { useWorkbenchReadOnly } from "../workbenchOptions";
 import "./components.css";
 
 export interface DesmosSliderProps {
@@ -39,6 +40,7 @@ export const DesmosSlider = React.memo(function DesmosSlider({
   onBoundsChange,
 }: DesmosSliderProps) {
   const { LL } = useI18nContext();
+  const readOnly = useWorkbenchReadOnly();
 
   const safeMin = Number.isFinite(min) ? min : -10;
   const safeMax = Number.isFinite(max) && max > safeMin ? max : safeMin + 10;
@@ -115,6 +117,7 @@ export const DesmosSlider = React.memo(function DesmosSlider({
 
   const openBoundsEditor = useCallback(
     (which: "min" | "max") => {
+      if (readOnly) return;
       if (editingBounds) {
         suppressBlurCommitRef.current = true;
         commitBounds();
@@ -128,7 +131,7 @@ export const DesmosSlider = React.memo(function DesmosSlider({
       setFocusTarget(which);
       setEditingBounds(true);
     },
-    [editingBounds, commitBounds, safeMin, safeMax, hasExplicitStep, step],
+    [readOnly, editingBounds, commitBounds, safeMin, safeMax, hasExplicitStep, step],
   );
 
   const handleBoundsKeyDown = useCallback(

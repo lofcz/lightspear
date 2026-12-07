@@ -6,6 +6,7 @@ import {
   type ExpressionRowItem,
 } from "../../store/useLightspearStore";
 import { MathRow } from "../MathRow";
+import { useWorkbenchReadOnly } from "../workbenchOptions";
 import "./components.css";
 
 export interface ExpressionListHandle {
@@ -36,6 +37,9 @@ const ExpressionListInner = forwardRef<ExpressionListHandle, ExpressionListProps
   function ExpressionListInner({ className }, ref) {
     // Subscribes ONLY to ordered row IDs (never re-renders while typing inside a row!)
     const rowIds = useExpressionRowIds();
+    const readOnly = useWorkbenchReadOnly();
+    const readOnlyRef = useRef(readOnly);
+    readOnlyRef.current = readOnly;
     const fieldMapRef = useRef<Map<string, MathfieldElement>>(new Map());
     const pendingFocusRef = useRef<{ rowId: string; cursor: "start" | "end" } | null>(null);
 
@@ -72,6 +76,7 @@ const ExpressionListInner = forwardRef<ExpressionListHandle, ExpressionListProps
     }, []);
 
     const focusNewRow = useCallback(() => {
+      if (readOnlyRef.current) return;
       const state = useLightspearStore.getState();
       const { rows, activeRowId } = state;
 
@@ -115,6 +120,7 @@ const ExpressionListInner = forwardRef<ExpressionListHandle, ExpressionListProps
     const handleFillerMouseDown = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
         e.preventDefault();
+        if (readOnlyRef.current) return;
         const state = useLightspearStore.getState();
         const lastRow = state.rows[state.rows.length - 1];
         if (isEmptyDraftRow(lastRow) && lastRow) {

@@ -20,6 +20,7 @@ import {
 } from "../store/useLightspearStore";
 import { DesmosSlider } from "./components/DesmosSlider";
 import { StylePopover } from "./components/StylePopover";
+import { useWorkbenchReadOnly } from "./workbenchOptions";
 import "./components/components.css";
 
 export interface MathRowProps {
@@ -192,6 +193,9 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
   const editListMode = useLightspearStore((s) => s.editListMode);
   const hasMultipleRows = useLightspearStore((s) => s.rows.length > 1);
   const { LL } = useI18nContext();
+  const readOnly = useWorkbenchReadOnly();
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   const mfRef = useRef<MathfieldElement | null>(null);
   const editingRef = useRef(false);
@@ -251,6 +255,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
         el.mathModeSpace = "";
         // Remove word-hijacking inline shortcuts (e.g. `or` -> \lor breaks Factor, `and` -> \land breaks Expand)
         el.inlineShortcuts = getCleanInlineShortcuts(el) as typeof el.inlineShortcuts;
+        el.readOnly = readOnlyRef.current;
       }
       registerField?.(rowId, el);
     },
@@ -529,6 +534,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
 
   const handleFocusRow = useCallback(
     (e?: React.SyntheticEvent<HTMLDivElement>) => {
+      if (readOnlyRef.current) return;
       useLightspearStore.getState().setActiveRowId(rowId);
       // Synchronously focus <math-field> on first pointerdown so fast first keystrokes (e.g. 'S' in Solve)
       // never land on document.body while MathLive's internal Shadow DOM focus is settling
@@ -546,6 +552,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
 
   const handleBodyMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (readOnlyRef.current) return;
       useLightspearStore.getState().setActiveRowId(rowId);
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -701,7 +708,16 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
 
   const hasError = row.error !== null;
   const showPlaceholder = !active && !editing && isEmpty && !object && !hasError;
-  const showDelete = Boolean(object) || !isEmpty || hasError || hasMultipleRows;
+  const showDelete = !readOnly && (Boolean(object) || !isEmpty || hasError || hasMultipleRows);
+
+  useEffect(() => {
+    const mf = mfRef.current;
+    if (!mf) return;
+    mf.readOnly = readOnly;
+    if (readOnly && document.activeElement === mf) {
+      mf.blur();
+    }
+  }, [readOnly]);
 
   return (
     <div
@@ -768,8 +784,8 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
           </button>
         ) : object ? (
           <StylePopover
-            open={styleOpen}
-            onOpenChange={setStyleOpen}
+            open={styleOpen && !readOnly}
+            onOpenChange={(next) => setStyleOpen(readOnly ? false : next)}
             object={object}
             onUpdate={handleUpdate}
           >
@@ -796,7 +812,7 @@ function MathRowInner({ rowId, index, registerField, onFocusRowById }: MathRowPr
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setStyleOpen(true);
+                if (!readOnly) setStyleOpen(true);
               }}
             >
               {object.visible ? (

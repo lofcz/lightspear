@@ -8,6 +8,7 @@ import {
   useViewportControlsState,
 } from "../../store/useLightspearStore";
 import "./components.css";
+import { useWorkbenchReadOnly } from "../workbenchOptions";
 
 export interface GraphSettingsPopoverProps {
   onImportFile: () => void;
@@ -43,6 +44,7 @@ const GraphSettingsPanel = React.memo(function GraphSettingsPanel({
   onClose,
 }: GraphSettingsPanelProps) {
   const { LL } = useI18nContext();
+  const readOnly = useWorkbenchReadOnly();
   const { gridVisible, axesVisible, bounds } = useViewportControlsState();
 
   const gridSwitchId = useId();
@@ -380,6 +382,7 @@ const GraphSettingsPanel = React.memo(function GraphSettingsPanel({
             <span>{LL.settings.fitObjects()}</span>
           </button>
         </div>
+        {!readOnly && (
         <div className="ls-settings-import-row">
           <button
             type="button"
@@ -393,6 +396,7 @@ const GraphSettingsPanel = React.memo(function GraphSettingsPanel({
             <span>{LL.settings.importFile()}</span>
           </button>
         </div>
+        )}
         <div className="ls-settings-export-row">
           <button
             type="button"

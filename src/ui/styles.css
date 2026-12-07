@@ -71,6 +71,28 @@ input {
   background: var(--ls-bg);
 }
 
+/* Embedded workbench container (`mountLightspearWorkbench`): fills the host box and keeps
+   its stacking contexts local so overlays never climb above host chrome. */
+.ls-embed-root {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  min-height: 0;
+  text-align: left;
+  line-height: normal;
+}
+
+/* Read-only viewer: no draft rows or editable affordances; exploration controls stay active. */
+.ls-shell[data-readonly="true"] .ls-math-row--empty {
+  display: none;
+}
+
+.ls-shell[data-readonly="true"] .ls-math-field,
+.ls-shell[data-readonly="true"] .ls-expr-filler,
+.ls-shell[data-readonly="true"] .ls-dslider-bound {
+  cursor: default;
+}
+
 .ls-header {
   display: flex;
   align-items: center;

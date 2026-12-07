@@ -1,4 +1,4 @@
-import React, { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { forwardRef, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import {
@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import "mathlive";
 import { EuclidianMode } from "../engine/types";
-import { mountLightspear } from "../embed";
+import { mountLightspear } from "../embed/core";
 import { getComputeEngine } from "../cas/cortexCas";
 import type { LightspearBridgeEvent, LightspearController } from "../bridge/types";
 import { useI18nContext } from "../i18n/i18n-react";
@@ -48,11 +48,53 @@ import { ExpressionList, type ExpressionListHandle } from "./components/Expressi
 import { GeometryToolbar } from "./components/GeometryToolbar";
 import { GraphSettingsPopover } from "./components/GraphSettingsPopover";
 import { LightspearLogo } from "./components/LightspearLogo";
+import {
+  LightspearWorkbenchUiContext,
+  useWorkbenchReadOnly,
+  type LightspearWorkbenchUiOptions,
+} from "./workbenchOptions";
+
+/** Initial content applied once after the engine mounts. */
+export interface LightspearInitialScene {
+  /** Full construction XML (`geogebra.xml`). Ignored when `ggbBase64` imports successfully. */
+  xml?: string | null;
+  /** Base64 `.ggb` archive. Takes precedence over `xml`. */
+  ggbBase64?: string | null;
+  /** Engine commands evaluated after `xml`/`ggbBase64` (e.g. `["f(x)=x^2", "A=(1,2)"]`). */
+  commands?: string[] | null;
+  /** Visible world bounds applied last (equal aspect is preserved). */
+  bounds?: { xmin: number; xmax: number; ymin: number; ymax: number } | null;
+}
 
 export interface LightspearWorkbenchProps {
+  /** Base URL of the compiled WebSimple folder (the one containing `webSimple.nocache.js`). */
   assetBaseUrl?: string;
   locale: Locales;
-  onLocaleChange: (locale: Locales) => void;
+  onLocaleChange?: (locale: Locales) => void;
+  /** Hides add/edit/import/delete controls; pan, zoom, sliders, and visibility toggles keep working. */
+  readOnly?: boolean;
+  /** Dark header with title, examples, language, import, and export (default `true`). */
+  showHeader?: boolean;
+  /** Examples menu inside the header (default `true`). */
+  showExamples?: boolean;
+  /** Language menu inside the header (default `true`). */
+  showLocaleSwitcher?: boolean;
+  /**
+   * Content loaded once after mount. `undefined` loads the first demo preset (standalone app);
+   * `null` or an empty object starts with a blank graph.
+   */
+  initialScene?: LightspearInitialScene | null;
+  /** Called once the engine is mounted and the initial scene is applied. */
+  onControllerReady?: (controller: LightspearController) => void;
+  /** Called when the engine runtime fails to load or mount. */
+  onEngineError?: (error: Error) => void;
+  /** Publishes the controller as `window.__lightspear` (default `true`). */
+  exposeGlobalController?: boolean;
+  /**
+   * `window` handles shortcuts anywhere on the page (standalone app).
+   * `root` handles them only while focus or the last pointer press is inside the workbench (embeds).
+   */
+  keyboardScope?: "window" | "root";
 }
 
 const LOCALE_META: Record<Locales, { code: string; nativeName: string }> = {
@@ -121,7 +163,68 @@ function downloadPng(): void {
  * Isolated Canvas Host (mounts/destroys ONLY when assetBaseUrl changes)
  * ========================================================================== */
 
-const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: string }) {
+const BLANK_PRESET_COMMANDS = DEMO_PRESETS.find((p) => p.id === "blank")?.commands ?? [];
+
+/**
+ * Applies the host-provided initial scene. Returns the preset id the store should show.
+ */
+async function applyInitialScene(
+  controller: LightspearController,
+  scene: LightspearInitialScene | null | undefined,
+): Promise<DemoPresetId | null> {
+  if (scene === undefined) {
+    await controller.executeBatch(DEMO_PRESETS[0].commands, { atomic: true });
+    return DEMO_PRESETS[0].id;
+  }
+
+  const ggbBase64 = scene?.ggbBase64?.trim() || "";
+  const xml = scene?.xml?.trim() || "";
+  const commands = (scene?.commands ?? []).filter(
+    (cmd): cmd is string => typeof cmd === "string" && cmd.trim().length > 0,
+  );
+  const bounds = scene?.bounds ?? null;
+
+  let loaded = false;
+  if (ggbBase64) {
+    const res = await controller.io.importGgb(ggbBase64);
+    loaded = res.ok;
+  }
+  if (!loaded && xml) {
+    const res = await controller.io.importXml(xml);
+    loaded = res.ok;
+  }
+  if (!loaded) {
+    await controller.executeBatch(BLANK_PRESET_COMMANDS, { atomic: true });
+  }
+  if (commands.length > 0) {
+    await controller.objects.eval(commands);
+  }
+  if (
+    bounds &&
+    [bounds.xmin, bounds.xmax, bounds.ymin, bounds.ymax].every((v) => Number.isFinite(v)) &&
+    bounds.xmax > bounds.xmin &&
+    bounds.ymax > bounds.ymin
+  ) {
+    await controller.view.setBounds({ ...bounds, lockAspect: true });
+  }
+  return loaded || commands.length > 0 ? null : "blank";
+}
+
+interface CanvasHostProps {
+  assetBaseUrl: string;
+  initialSceneRef: React.RefObject<LightspearInitialScene | null | undefined>;
+  onReadyRef: React.RefObject<((controller: LightspearController) => void) | undefined>;
+  onErrorRef: React.RefObject<((error: Error) => void) | undefined>;
+  exposeGlobalController: boolean;
+}
+
+const CanvasHost = memo(function CanvasHost({
+  assetBaseUrl,
+  initialSceneRef,
+  onReadyRef,
+  onErrorRef,
+  exposeGlobalController,
+}: CanvasHostProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -160,7 +263,7 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
         }
         mountedController = controller;
 
-        await controller.executeBatch(DEMO_PRESETS[0].commands, { atomic: true });
+        const initialPresetId = await applyInitialScene(controller, initialSceneRef.current);
         if (cancelled) {
           controller.destroy();
           mountedController = null;
@@ -168,7 +271,9 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
         }
 
         // Expose controller silently on window for host integration & E2E automation
-        (window as unknown as Record<string, unknown>).__lightspear = controller;
+        if (exposeGlobalController) {
+          (window as unknown as Record<string, unknown>).__lightspear = controller;
+        }
 
         unsubBridge = controller.subscribe((ev: LightspearBridgeEvent) => {
           if (ev.type === "modeChanged") {
@@ -194,10 +299,16 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
         });
 
         const store = useLightspearStore.getState();
-        store.setActivePresetId(DEMO_PRESETS[0].id);
+        store.setActivePresetId(initialPresetId);
         store.syncSnapshot(controller.getState());
         store.attachController(controller);
         applyCursor(useLightspearStore.getState().activeMode);
+
+        try {
+          onReadyRef.current?.(controller);
+        } catch (err) {
+          console.error("[lightspear] onControllerReady handler failed", err);
+        }
 
         // Pre-warm Cortex Compute Engine during browser idle so the first Solve()/Factor() is instant (~10ms)
         const prewarmCas = () => {
@@ -213,9 +324,9 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
       })
       .catch((err) => {
         if (cancelled) return;
-        useLightspearStore
-          .getState()
-          .setError(err instanceof Error ? err.message : String(err));
+        const error = err instanceof Error ? err : new Error(String(err));
+        useLightspearStore.getState().setError(error.message);
+        onErrorRef.current?.(error);
       });
 
     return () => {
@@ -231,7 +342,7 @@ const CanvasHost = memo(function CanvasHost({ assetBaseUrl }: { assetBaseUrl: st
       }
       useLightspearStore.getState().detachController();
     };
-  }, [assetBaseUrl]);
+  }, [assetBaseUrl, exposeGlobalController, initialSceneRef, onErrorRef, onReadyRef]);
 
   return (
     <div
@@ -255,6 +366,9 @@ interface WorkbenchHeaderProps {
   onLocaleChange: (locale: Locales) => void;
   onImportFile: () => void;
   onExportGgb: () => void;
+  showExamples: boolean;
+  showLocaleSwitcher: boolean;
+  readOnly: boolean;
 }
 
 const WorkbenchHeader = memo(function WorkbenchHeader({
@@ -262,6 +376,9 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
   onLocaleChange,
   onImportFile,
   onExportGgb,
+  showExamples,
+  showLocaleSwitcher,
+  readOnly,
 }: WorkbenchHeaderProps) {
   const { LL } = useI18nContext();
   const isReady = useLightspearStore((s) => s.status === "ready");
@@ -300,6 +417,7 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
           value={displayedTitle}
           placeholder={LL.app.untitledGraph()}
           aria-label={LL.app.untitledGraph()}
+          readOnly={readOnly}
           onChange={(e) => useLightspearStore.getState().setCustomTitle(e.target.value)}
           onBlur={() => {
             const current = useLightspearStore.getState().customTitle;
@@ -314,6 +432,8 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
           }}
         />
 
+        {showExamples && !readOnly && (
+          <>
         <span className="ls-header-divider" aria-hidden="true" />
 
         <DropdownMenu.Root>
@@ -353,9 +473,12 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+          </>
+        )}
       </div>
 
       <div className="ls-header-right">
+        {showLocaleSwitcher && (
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button type="button" className="ls-header-btn" aria-label={LL.app.language()}>
@@ -392,7 +515,9 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
+        )}
 
+        {!readOnly && (
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
             <button
@@ -412,6 +537,7 @@ const WorkbenchHeader = memo(function WorkbenchHeader({
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip.Root>
+        )}
 
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
@@ -447,6 +573,7 @@ const SidebarToolbar = memo(function SidebarToolbar({
   onAddExpression: () => void;
 }) {
   const { LL } = useI18nContext();
+  const readOnly = useWorkbenchReadOnly();
   const isReady = useLightspearStore((s) => s.status === "ready");
   const editListMode = useLightspearStore((s) => s.editListMode);
   const hasObjects = useLightspearStore((s) => s.objectOrder.length > 0);
@@ -460,6 +587,8 @@ const SidebarToolbar = memo(function SidebarToolbar({
 
   return (
     <div className="ls-sidebar-toolbar">
+      {!readOnly && (
+      <>
       <div className="ls-sidebar-toolbar-group">
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
@@ -523,9 +652,13 @@ const SidebarToolbar = memo(function SidebarToolbar({
           </Tooltip.Portal>
         </Tooltip.Root>
       </div>
+      </>
+      )}
+
+      {readOnly && <div className="ls-sidebar-toolbar-group" />}
 
       <div className="ls-sidebar-toolbar-group">
-        {editListMode && hasObjects && (
+        {!readOnly && editListMode && hasObjects && (
           <Tooltip.Root>
             <Tooltip.Trigger asChild>
               <button
@@ -547,6 +680,7 @@ const SidebarToolbar = memo(function SidebarToolbar({
           </Tooltip.Root>
         )}
 
+        {!readOnly && (
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
             <button
@@ -567,6 +701,7 @@ const SidebarToolbar = memo(function SidebarToolbar({
             </Tooltip.Content>
           </Tooltip.Portal>
         </Tooltip.Root>
+        )}
 
         <Tooltip.Root>
           <Tooltip.Trigger asChild>
@@ -686,6 +821,7 @@ function easeWorkspaceMorph(x: number): number {
 const WorkbenchSidebar = memo(
   forwardRef<HTMLElement>(function WorkbenchSidebar(_props, ref) {
     const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
+    const readOnly = useWorkbenchReadOnly();
     const exprListRef = useRef<ExpressionListHandle | null>(null);
 
     const handleFocusNewRow = useCallback(() => {
@@ -703,7 +839,7 @@ const WorkbenchSidebar = memo(
         <div className="ls-expr-scroll">
           <ExpressionList ref={exprListRef} />
         </div>
-        <KeypadToggleButton onFocusNewRow={handleFocusNewRow} />
+        {!readOnly && <KeypadToggleButton onFocusNewRow={handleFocusNewRow} />}
       </aside>
     );
   }),
@@ -985,9 +1121,19 @@ export function LightspearWorkbench({
   assetBaseUrl = "/engine/webSimple",
   locale,
   onLocaleChange,
+  readOnly = false,
+  showHeader = true,
+  showExamples = true,
+  showLocaleSwitcher = true,
+  initialScene,
+  onControllerReady,
+  onEngineError,
+  exposeGlobalController = true,
+  keyboardScope = "window",
 }: LightspearWorkbenchProps) {
   const { LL, setLocale: setI18nLocale } = useI18nContext();
   const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
@@ -998,6 +1144,46 @@ export function LightspearWorkbench({
   const prevCollapsedRef = useRef(sidebarCollapsed);
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
+
+  // Initial scene is consumed once per engine mount; callbacks are read through refs
+  // so hosts can pass inline closures without remounting the canvas.
+  const initialSceneRef = useRef(initialScene);
+  const onReadyRef = useRef(onControllerReady);
+  onReadyRef.current = onControllerReady;
+  const onErrorRef = useRef(onEngineError);
+  onErrorRef.current = onEngineError;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const keyboardScopeRef = useRef(keyboardScope);
+  keyboardScopeRef.current = keyboardScope;
+  const lastPointerInsideRef = useRef(false);
+  const handleLocaleChange = useCallback(
+    (next: Locales) => {
+      onLocaleChange?.(next);
+    },
+    [onLocaleChange],
+  );
+  const uiOptions = useMemo<LightspearWorkbenchUiOptions>(() => ({ readOnly }), [readOnly]);
+
+  // Read-only: leave any editing state and return the canvas to the Move tool.
+  const isReady = useLightspearStore((s) => s.status === "ready");
+  useEffect(() => {
+    if (!readOnly) return;
+    const store = useLightspearStore.getState();
+    if (store.editListMode) store.setEditListMode(false);
+    if (store.activeRowId !== null) store.setActiveRowId(null);
+    if (store.keypadOpen) {
+      window.mathVirtualKeyboard?.hide();
+      store.setKeypadOpen(false);
+    }
+    if (isReady && store.activeMode !== EuclidianMode.MOVE) {
+      void store.setMode(EuclidianMode.MOVE);
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.tagName === "MATH-FIELD" && shellRef.current?.contains(active)) {
+      active.blur();
+    }
+  }, [readOnly, isReady]);
 
   // Smooth GPU-composited sidebar open/close morph (4-phase settle/unsettle like sciobot-next
   // WorkspaceSplitShell: zero per-frame canvas reflow, pixel-locked left-edge viewport anchoring).
@@ -1141,6 +1327,7 @@ export function LightspearWorkbench({
     async (files: FileList | File[]) => {
       const list = Array.from(files);
       if (list.length === 0) return;
+      if (readOnlyRef.current) return;
       const store = useLightspearStore.getState();
       if (store.status !== "ready") return;
 
@@ -1160,6 +1347,7 @@ export function LightspearWorkbench({
   );
 
   const triggerFilePicker = useCallback(() => {
+    if (readOnlyRef.current) return;
     const input = fileInputRef.current;
     if (!input) return;
     input.value = "";
@@ -1178,14 +1366,14 @@ export function LightspearWorkbench({
   );
 
   const handleDragEnter = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (!hasDraggedFiles(e)) return;
+    if (readOnlyRef.current || !hasDraggedFiles(e)) return;
     e.preventDefault();
     dragDepthRef.current += 1;
     setIsDragOver(true);
   }, []);
 
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (!hasDraggedFiles(e)) return;
+    if (readOnlyRef.current || !hasDraggedFiles(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   }, []);
@@ -1201,7 +1389,7 @@ export function LightspearWorkbench({
 
   const handleDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      if (!hasDraggedFiles(e)) return;
+      if (readOnlyRef.current || !hasDraggedFiles(e)) return;
       e.preventDefault();
       dragDepthRef.current = 0;
       setIsDragOver(false);
@@ -1227,14 +1415,34 @@ export function LightspearWorkbench({
 
   // Global keyboard shortcuts (when not typing in inputs, textareas, or math-fields)
   useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const root = shellRef.current;
+      lastPointerInsideRef.current = Boolean(root && e.target instanceof Node && root.contains(e.target));
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+
+    const isInScope = (e: KeyboardEvent): boolean => {
+      if (keyboardScopeRef.current === "window") return true;
+      const root = shellRef.current;
+      if (!root) return false;
+      if (e.target instanceof Node && e.target !== document.body && root.contains(e.target)) {
+        return true;
+      }
+      const active = document.activeElement;
+      if (active && active !== document.body) return root.contains(active);
+      return lastPointerInsideRef.current;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const state = useLightspearStore.getState();
       if (state.status !== "ready") return;
+      if (!isInScope(e)) return;
       if (isEditableEvent(e)) return;
+      const readOnlyNow = readOnlyRef.current;
 
       const mod = e.metaKey || e.ctrlKey;
       if (mod) {
-        if (e.altKey) return;
+        if (e.altKey || readOnlyNow) return;
         const lower = e.key.toLowerCase();
         if (lower === "z") {
           e.preventDefault();
@@ -1263,6 +1471,7 @@ export function LightspearWorkbench({
       }
 
       if (e.key.length !== 1) return;
+      if (readOnlyNow) return;
       if (state.activeRowId !== null) {
         // MathLive lazily initializes its Shadow DOM focus sink (~60ms on first click).
         // If a user starts typing immediately after clicking a row before `focusin` settles,
@@ -1292,11 +1501,21 @@ export function LightspearWorkbench({
     };
 
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
   }, []);
 
   return (
-    <div className="ls-shell">
+    <LightspearWorkbenchUiContext.Provider value={uiOptions}>
+    <div
+      ref={shellRef}
+      className="ls-shell"
+      data-readonly={readOnly ? "true" : undefined}
+      data-header={showHeader ? "true" : "false"}
+    >
+      {!readOnly && (
       <input
         ref={fileInputRef}
         type="file"
@@ -1306,13 +1525,19 @@ export function LightspearWorkbench({
         aria-hidden="true"
         onChange={handleFileInputChange}
       />
+      )}
 
+      {showHeader && (
       <WorkbenchHeader
         locale={locale}
-        onLocaleChange={onLocaleChange}
+        onLocaleChange={handleLocaleChange}
         onImportFile={triggerFilePicker}
         onExportGgb={downloadGgb}
+        showExamples={showExamples}
+        showLocaleSwitcher={showLocaleSwitcher}
+        readOnly={readOnly}
       />
+      )}
 
       <div
         ref={workspaceRef}
@@ -1325,10 +1550,16 @@ export function LightspearWorkbench({
         <WorkbenchSidebar ref={sidebarRef} />
 
         <main ref={stageRef} className="ls-stage">
-          <GeometryToolbar />
+          {!readOnly && <GeometryToolbar />}
 
           <div className="ls-canvas-wrap">
-            <CanvasHost assetBaseUrl={assetBaseUrl} />
+            <CanvasHost
+              assetBaseUrl={assetBaseUrl}
+              initialSceneRef={initialSceneRef}
+              onReadyRef={onReadyRef}
+              onErrorRef={onErrorRef}
+              exposeGlobalController={exposeGlobalController}
+            />
             <ExpandSidebarButton ref={expandBtnRef} />
             <CanvasStatusOverlay />
             <ImportErrorToast />
@@ -1341,7 +1572,7 @@ export function LightspearWorkbench({
           </div>
         </main>
 
-        {isDragOver && (
+        {isDragOver && !readOnly && (
           <div className="ls-drop-overlay" aria-live="polite">
             <div className="ls-drop-overlay-card">
               <span className="ls-drop-overlay-icon" aria-hidden="true">
@@ -1353,5 +1584,6 @@ export function LightspearWorkbench({
         )}
       </div>
     </div>
+    </LightspearWorkbenchUiContext.Provider>
   );
 }
