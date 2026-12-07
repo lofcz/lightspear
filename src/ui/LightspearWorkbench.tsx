@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import "mathlive";
-import { EuclidianMode } from "../engine/types";
+import { EuclidianMode, type LightspearProgressEvent } from "../engine/types";
 import { mountLightspear } from "../embed/core";
 import { getComputeEngine } from "../cas/cortexCas";
 import type { LightspearBridgeEvent, LightspearController } from "../bridge/types";
@@ -88,6 +88,20 @@ export interface LightspearWorkbenchProps {
   onControllerReady?: (controller: LightspearController) => void;
   /** Called when the engine runtime fails to load or mount. */
   onEngineError?: (error: Error) => void;
+  /** Granular engine boot & scene loading progress callback. */
+  onProgress?: (event: LightspearProgressEvent) => void;
+  /** Optional abort signal to cancel an in-flight mount cleanly. */
+  signal?: AbortSignal;
+  /** Hides Lightspear's built-in loading/error overlay so a host overlay can own those states. */
+  hideLoadingOverlay?: boolean;
+  /** Pre-warms Cortex Compute Engine during browser idle after mount. Default `true` (standalone). */
+  prewarmCas?: boolean;
+  /** Timeout per WebSimple runtime load attempt in ms. */
+  runtimeTimeoutMs?: number;
+  /** Timeout for WebSimple applet initialization in ms. */
+  appletTimeoutMs?: number;
+  /** Automatic retries on WebSimple runtime failure/stall. */
+  maxRuntimeRetries?: number;
   /** Publishes the controller as `window.__lightspear` (default `true`). */
   exposeGlobalController?: boolean;
   /**
@@ -166,13 +180,18 @@ function downloadPng(): void {
 const BLANK_PRESET_COMMANDS = DEMO_PRESETS.find((p) => p.id === "blank")?.commands ?? [];
 
 /**
- * Applies the host-provided initial scene. Returns the preset id the store should show.
+ * Applies the host-provided initial scene defensively so malformed archives, XML,
+ * or individual bad commands never crash the workbench mount.
+ * Returns the preset id the store should show.
  */
 async function applyInitialScene(
   controller: LightspearController,
   scene: LightspearInitialScene | null | undefined,
+  emitProgress: (event: LightspearProgressEvent) => void,
+  isCancelled: () => boolean,
 ): Promise<DemoPresetId | null> {
   if (scene === undefined) {
+    emitProgress({ stage: "scene-load", fraction: 0.82, detail: "preset" });
     await controller.executeBatch(DEMO_PRESETS[0].commands, { atomic: true });
     return DEMO_PRESETS[0].id;
   }
@@ -186,26 +205,89 @@ async function applyInitialScene(
 
   let loaded = false;
   if (ggbBase64) {
-    const res = await controller.io.importGgb(ggbBase64);
-    loaded = res.ok;
+    emitProgress({ stage: "scene-load", fraction: 0.8, detail: "ggb" });
+    try {
+      const res = await controller.io.importGgb(ggbBase64);
+      loaded = res.ok;
+    } catch (err) {
+      console.warn("[lightspear] initialGgbBase64 import threw; falling back", err);
+      loaded = false;
+    }
   }
+  if (isCancelled()) return null;
+
   if (!loaded && xml) {
-    const res = await controller.io.importXml(xml);
-    loaded = res.ok;
+    emitProgress({ stage: "scene-load", fraction: 0.84, detail: "xml" });
+    try {
+      const res = await controller.io.importXml(xml);
+      loaded = res.ok;
+    } catch (err) {
+      console.warn("[lightspear] initialXml import threw; falling back to blank scene", err);
+      loaded = false;
+    }
   }
+  if (isCancelled()) return null;
+
   if (!loaded) {
-    await controller.executeBatch(BLANK_PRESET_COMMANDS, { atomic: true });
+    let existingCount = 0;
+    try {
+      existingCount = controller.api.getObjectNumber();
+    } catch {
+      existingCount = 0;
+    }
+    // Skip redundant BLANK_PRESET_COMMANDS batch on a brand-new empty construction.
+    if (existingCount > 0) {
+      emitProgress({ stage: "scene-load", fraction: 0.85, detail: "blank" });
+      try {
+        await controller.executeBatch(BLANK_PRESET_COMMANDS, { atomic: true });
+      } catch (err) {
+        console.warn("[lightspear] failed to reset scene to blank", err);
+      }
+    }
   }
+  if (isCancelled()) return null;
+
   if (commands.length > 0) {
-    await controller.objects.eval(commands);
+    // Isolate each initial command so one invalid command never rolls back valid objects.
+    for (let i = 0; i < commands.length; i++) {
+      if (isCancelled()) return null;
+      const cmd = commands[i];
+      emitProgress({
+        stage: "scene-load",
+        fraction: 0.85 + 0.11 * (i / commands.length),
+        completed: i,
+        total: commands.length,
+        detail: cmd,
+      });
+      try {
+        const res = await controller.objects.eval(cmd, { source: "host" });
+        if (!res.ok) {
+          console.warn("[lightspear] initial command failed; continuing", cmd, res.errors);
+        }
+      } catch (err) {
+        console.warn("[lightspear] initial command threw; continuing", cmd, err);
+      }
+    }
+    emitProgress({
+      stage: "scene-load",
+      fraction: 0.96,
+      completed: commands.length,
+      total: commands.length,
+    });
   }
+  if (isCancelled()) return null;
+
   if (
     bounds &&
     [bounds.xmin, bounds.xmax, bounds.ymin, bounds.ymax].every((v) => Number.isFinite(v)) &&
     bounds.xmax > bounds.xmin &&
     bounds.ymax > bounds.ymin
   ) {
-    await controller.view.setBounds({ ...bounds, lockAspect: true });
+    try {
+      await controller.view.setBounds({ ...bounds, lockAspect: true });
+    } catch (err) {
+      console.warn("[lightspear] initialBounds failed; keeping current viewport", err);
+    }
   }
   return loaded || commands.length > 0 ? null : "blank";
 }
@@ -215,6 +297,13 @@ interface CanvasHostProps {
   initialSceneRef: React.RefObject<LightspearInitialScene | null | undefined>;
   onReadyRef: React.RefObject<((controller: LightspearController) => void) | undefined>;
   onErrorRef: React.RefObject<((error: Error) => void) | undefined>;
+  onProgressRef: React.RefObject<((event: LightspearProgressEvent) => void) | undefined>;
+  readOnlyRef: React.RefObject<boolean>;
+  signalRef: React.RefObject<AbortSignal | undefined>;
+  prewarmCas: boolean;
+  runtimeTimeoutMs?: number;
+  appletTimeoutMs?: number;
+  maxRuntimeRetries?: number;
   exposeGlobalController: boolean;
 }
 
@@ -223,6 +312,13 @@ const CanvasHost = memo(function CanvasHost({
   initialSceneRef,
   onReadyRef,
   onErrorRef,
+  onProgressRef,
+  readOnlyRef,
+  signalRef,
+  prewarmCas,
+  runtimeTimeoutMs,
+  appletTimeoutMs,
+  maxRuntimeRetries,
   exposeGlobalController,
 }: CanvasHostProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -234,6 +330,28 @@ const CanvasHost = memo(function CanvasHost({
     let cancelled = false;
     let mountedController: LightspearController | null = null;
     let unsubBridge: (() => void) | null = null;
+
+    const mountAbort = new AbortController();
+    const externalSignal = signalRef.current;
+    const onExternalAbort = () => {
+      cancelled = true;
+      mountAbort.abort();
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        return;
+      }
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
+    const emitProgress = (event: LightspearProgressEvent) => {
+      if (cancelled) return;
+      try {
+        onProgressRef.current?.(event);
+      } catch {
+        // Ignore progress callback failures
+      }
+    };
 
     // Keep cursor synced imperatively without ever re-rendering CanvasHost
     const applyCursor = (mode: number) => {
@@ -255,6 +373,11 @@ const CanvasHost = memo(function CanvasHost({
       assetBaseUrl,
       showAxes: true,
       showGrid: true,
+      onProgress: emitProgress,
+      signal: mountAbort.signal,
+      runtimeTimeoutMs,
+      appletTimeoutMs,
+      maxRuntimeRetries,
     })
       .then(async ({ controller }) => {
         if (cancelled) {
@@ -263,7 +386,12 @@ const CanvasHost = memo(function CanvasHost({
         }
         mountedController = controller;
 
-        const initialPresetId = await applyInitialScene(controller, initialSceneRef.current);
+        const initialPresetId = await applyInitialScene(
+          controller,
+          initialSceneRef.current,
+          emitProgress,
+          () => cancelled,
+        );
         if (cancelled) {
           controller.destroy();
           mountedController = null;
@@ -304,22 +432,27 @@ const CanvasHost = memo(function CanvasHost({
         store.attachController(controller);
         applyCursor(useLightspearStore.getState().activeMode);
 
+        emitProgress({ stage: "ready", fraction: 1 });
+
         try {
           onReadyRef.current?.(controller);
         } catch (err) {
           console.error("[lightspear] onControllerReady handler failed", err);
         }
 
-        // Pre-warm Cortex Compute Engine during browser idle so the first Solve()/Factor() is instant (~10ms)
-        const prewarmCas = () => {
-          if (!cancelled) {
-            void getComputeEngine().catch(() => {});
+        // Optionally pre-warm Cortex Compute Engine during browser idle (standalone interactive mode).
+        // Embedded/readOnly consumers load CAS lazily on first CAS invocation to avoid a 5.5 MB idle fetch.
+        if (prewarmCas && !readOnlyRef.current) {
+          const warmCas = () => {
+            if (!cancelled && !readOnlyRef.current) {
+              void getComputeEngine().catch(() => {});
+            }
+          };
+          if (typeof window.requestIdleCallback === "function") {
+            window.requestIdleCallback(warmCas, { timeout: 2500 });
+          } else {
+            window.setTimeout(warmCas, 800);
           }
-        };
-        if (typeof window.requestIdleCallback === "function") {
-          window.requestIdleCallback(prewarmCas, { timeout: 2500 });
-        } else {
-          window.setTimeout(prewarmCas, 800);
         }
       })
       .catch((err) => {
@@ -331,6 +464,8 @@ const CanvasHost = memo(function CanvasHost({
 
     return () => {
       cancelled = true;
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      mountAbort.abort();
       unsubBridge?.();
       unsubCursor();
       if (mountedController) {
@@ -342,7 +477,20 @@ const CanvasHost = memo(function CanvasHost({
       }
       useLightspearStore.getState().detachController();
     };
-  }, [assetBaseUrl, exposeGlobalController, initialSceneRef, onErrorRef, onReadyRef]);
+  }, [
+    appletTimeoutMs,
+    assetBaseUrl,
+    exposeGlobalController,
+    initialSceneRef,
+    maxRuntimeRetries,
+    onErrorRef,
+    onProgressRef,
+    onReadyRef,
+    prewarmCas,
+    readOnlyRef,
+    runtimeTimeoutMs,
+    signalRef,
+  ]);
 
   return (
     <div
@@ -1128,6 +1276,13 @@ export function LightspearWorkbench({
   initialScene,
   onControllerReady,
   onEngineError,
+  onProgress,
+  signal,
+  hideLoadingOverlay = false,
+  prewarmCas = true,
+  runtimeTimeoutMs,
+  appletTimeoutMs,
+  maxRuntimeRetries,
   exposeGlobalController = true,
   keyboardScope = "window",
 }: LightspearWorkbenchProps) {
@@ -1152,6 +1307,10 @@ export function LightspearWorkbench({
   onReadyRef.current = onControllerReady;
   const onErrorRef = useRef(onEngineError);
   onErrorRef.current = onEngineError;
+  const onProgressRef = useRef(onProgress);
+  onProgressRef.current = onProgress;
+  const signalRef = useRef(signal);
+  signalRef.current = signal;
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const keyboardScopeRef = useRef(keyboardScope);
@@ -1558,10 +1717,17 @@ export function LightspearWorkbench({
               initialSceneRef={initialSceneRef}
               onReadyRef={onReadyRef}
               onErrorRef={onErrorRef}
+              onProgressRef={onProgressRef}
+              readOnlyRef={readOnlyRef}
+              signalRef={signalRef}
+              prewarmCas={prewarmCas}
+              runtimeTimeoutMs={runtimeTimeoutMs}
+              appletTimeoutMs={appletTimeoutMs}
+              maxRuntimeRetries={maxRuntimeRetries}
               exposeGlobalController={exposeGlobalController}
             />
             <ExpandSidebarButton ref={expandBtnRef} />
-            <CanvasStatusOverlay />
+            {!hideLoadingOverlay && <CanvasStatusOverlay />}
             <ImportErrorToast />
             <CanvasFloatingControls
               onImportFile={triggerFilePicker}

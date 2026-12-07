@@ -50,10 +50,117 @@ fs.cpSync(sourceDir, PUBLIC_ENGINE, { recursive: true });
 // Remove any leftover symbolMaps / non-runtime artifacts
 fs.rmSync(path.join(PUBLIC_ENGINE, "WEB-INF"), { recursive: true, force: true });
 
+// Verify -XdisableRunAsync eliminated deferredjs split points (no inline __installRunAsyncCode)
+const deferredDir = path.join(PUBLIC_ENGINE, "deferredjs");
+if (fs.existsSync(deferredDir)) {
+  const deferredFiles = [];
+  const walkDeferred = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) walkDeferred(full);
+      else deferredFiles.push(full);
+    }
+  };
+  walkDeferred(deferredDir);
+  if (deferredFiles.length > 0) {
+    throw new Error(
+      `Expected -XdisableRunAsync to eliminate deferredjs split points, found ${deferredFiles.length} files:\n${deferredFiles.join("\n")}`,
+    );
+  }
+  fs.rmSync(deferredDir, { recursive: true, force: true });
+}
+
 // Provide an empty stylesheet for WebSimple's relative StyleInjector request.
 const bundleCssPath = path.join(ROOT, "public", "engine", "css", "bundles", "simple-bundle.css");
 fs.mkdirSync(path.dirname(bundleCssPath), { recursive: true });
 fs.writeFileSync(bundleCssPath, "\n", "utf8");
+
+// Bundle the 6 tiny WebSimple runtime helper scripts into one external `'self'`-CSP-safe file
+// (`webSimple/js/ggb-helpers.js`), replacing inline `JavaScriptInjector.inject(TextResource)` tags.
+const webCommonJsDir = path.join(
+  UPSTREAM_DIR,
+  "source",
+  "web",
+  "web-common",
+  "src",
+  "main",
+  "resources",
+  "org",
+  "geogebra",
+  "web",
+  "resources",
+  "js",
+);
+const fflateUmdPath = path.join(
+  UPSTREAM_DIR,
+  "source",
+  "web",
+  "web-common",
+  "build",
+  "generated",
+  "sources",
+  "webjars",
+  "java",
+  "main",
+  "fflate",
+  "umd",
+  "index.js",
+);
+if (!fs.existsSync(fflateUmdPath)) {
+  throw new Error(`Missing generated fflate UMD bundle at ${fflateUmdPath}`);
+}
+const readHelper = (p) => fs.readFileSync(p, "utf8");
+const domvasSrc = readHelper(path.join(webCommonJsDir, "domvas.js")).replace(
+  'var supportsCSSText = getComputedStyle(document.body).cssText !== "";',
+  'var supportsCSSText = document.body ? getComputedStyle(document.body).cssText !== "" : true;',
+);
+const ggbHelpersBundle = [
+  "/* Lightspear external WebSimple runtime helpers (strict-CSP safe) */",
+  readHelper(path.join(webCommonJsDir, "clipboard.js")),
+  ";(function(define){\n" + readHelper(fflateUmdPath) + "\n})();",
+  ";" + readHelper(path.join(webCommonJsDir, "base64.js")),
+  ";(function(){\n" + domvasSrc + "\n})();",
+  ";var XMLUtil;\n" + readHelper(path.join(webCommonJsDir, "xmlutil.js")),
+  ";" + readHelper(path.join(webCommonJsDir, "rewrite_pHYs.min.js")),
+  ";window.__lightspearGgbHelpersLoaded = true;\n",
+].join("\n");
+const helpersDst = path.join(PUBLIC_ENGINE, "js", "ggb-helpers.js");
+fs.mkdirSync(path.dirname(helpersDst), { recursive: true });
+fs.writeFileSync(helpersDst, ggbHelpersBundle, "utf8");
+
+// Copy externalized Opentype JLM fonts (previously inline-injected via PreloadFontResources)
+// so Opentype.java loads them cleanly via `<script src="...">` under strict CSP.
+const rendererFontSrcDir = path.join(
+  UPSTREAM_DIR,
+  "source",
+  "web",
+  "renderer-web",
+  "src",
+  "main",
+  "resources",
+  "com",
+  "himamis",
+  "retex",
+  "renderer",
+  "web",
+  "jlatexmath",
+  "resources",
+  "font",
+);
+const externalizedFonts = [
+  ["jlm_cmex10.js", path.join("fonts", "base", "jlm_cmex10.js")],
+  ["jlm_cmsy10.js", path.join("fonts", "maths", "jlm_cmsy10.js")],
+  ["jlm_cmss10.js", path.join("fonts", "latin", "optional", "jlm_cmss10.js")],
+];
+for (const [srcName, relDst] of externalizedFonts) {
+  const srcFile = path.join(rendererFontSrcDir, srcName);
+  if (!fs.existsSync(srcFile)) {
+    throw new Error(`Missing Opentype font source: ${srcFile}`);
+  }
+  const dstFile = path.join(PUBLIC_ENGINE, relDst);
+  fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+  fs.copyFileSync(srcFile, dstFile);
+}
 
 // Include MIT canvas-to-svg runtime helper so api.exportSVG works offline.
 const svgHelperDst = path.join(PUBLIC_ENGINE, "js", "canvas-to-svg.umd.min.js");

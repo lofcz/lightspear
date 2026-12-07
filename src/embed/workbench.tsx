@@ -4,6 +4,8 @@ import * as Tooltip from "@radix-ui/react-tooltip";
 import { MathfieldElement } from "mathlive";
 import TypesafeI18n from "../i18n/i18n-react";
 import { loadAllLocalesSync, SUPPORTED_LOCALES, type Locales } from "../i18n/locale";
+import { loadWebSimpleRuntime, preloadWebSimpleAssets } from "../engine/loader";
+import type { LightspearProgressEvent } from "../engine/types";
 import { LightspearWorkbench, type LightspearInitialScene } from "../ui/LightspearWorkbench";
 import type {
   LightspearBridgeEvent,
@@ -29,6 +31,15 @@ export interface LightspearWorkbenchChange {
   /** Full construction XML (`api.getXML()`), suitable for persistence and `initialXml`. */
   xml: string;
   summary: LightspearSceneSummary;
+}
+
+export interface LightspearPreloadOptions {
+  /** Inject `<link rel="preload" as="style">` for `lightspear-embed.css`. Default `true`. */
+  stylesheet?: boolean;
+  /** Inject `<link rel="preload" as="script">` for `webSimple.nocache.js` and its compiled `.cache.js`. Default `true`. */
+  engine?: boolean;
+  /** Eagerly boot `webSimple.nocache.js` so `window.renderGGBElement` is ready before mount. Default `true`. */
+  eagerRuntime?: boolean;
 }
 
 export interface LightspearWorkbenchMountOptions {
@@ -64,6 +75,20 @@ export interface LightspearWorkbenchMountOptions {
   changeDebounceMs?: number;
   /** Called when the engine runtime fails to load or mount (the returned promise also rejects). */
   onError?: (error: Error) => void;
+  /** Granular boot and initial-scene progress callback. */
+  onProgress?: (event: LightspearProgressEvent) => void;
+  /** Optional abort signal to cancel an in-flight mount cleanly (e.g. StrictMode / rapid tab switch). */
+  signal?: AbortSignal;
+  /** Hides Lightspear's built-in loading/error overlay when the host renders its own loading stage. Default `false`. */
+  hideLoadingOverlay?: boolean;
+  /** Pre-warms Cortex Compute Engine during idle after mount. Default `false` for embeds (loads on demand). */
+  prewarmCas?: boolean;
+  /** Timeout per WebSimple runtime load attempt in ms. Default `18000`. */
+  runtimeTimeoutMs?: number;
+  /** Timeout for WebSimple applet initialization in ms. Default `15000`. */
+  appletTimeoutMs?: number;
+  /** Automatic retries on WebSimple runtime failure/stall. Default `1`. */
+  maxRuntimeRetries?: number;
   /** Publishes the controller as `window.__lightspear`. Default `false`. */
   exposeGlobalController?: boolean;
 }
@@ -160,6 +185,65 @@ function summarizeSnapshot(snap: LightspearSceneSnapshot): LightspearSceneSummar
   };
 }
 
+function createAbortError(message = "Lightspear workbench mount was aborted"): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+function preloadEmbedStylesheet(assetBase: string): void {
+  if (typeof document === "undefined" || !document.head) return;
+  const href = `${assetBase}/lightspear-embed.css`;
+  let absoluteHref = href;
+  try {
+    absoluteHref = new URL(href, document.baseURI).href;
+  } catch {
+    // Keep relative href
+  }
+  const existingLinks = document.head.querySelectorAll<HTMLLinkElement>("link[href]");
+  for (let i = 0; i < existingLinks.length; i++) {
+    const link = existingLinks[i];
+    if (link.href === absoluteHref && (link.rel === "stylesheet" || link.rel === "preload")) {
+      return;
+    }
+  }
+  const link = document.createElement("link");
+  link.rel = "preload";
+  link.as = "style";
+  link.href = href;
+  link.dataset.lightspearPreload = "style";
+  document.head.appendChild(link);
+}
+
+/**
+ * Preloads Lightspear embed static assets (stylesheet, WebSimple bootstrap, compiled GWT permutation)
+ * and optionally warms up the WebSimple runtime ahead of `mountLightspearWorkbench`.
+ * Safe to call repeatedly; never rejects.
+ */
+export async function preloadLightspearAssets(
+  assetBaseUrl?: string,
+  options: LightspearPreloadOptions = {},
+): Promise<void> {
+  if (typeof document === "undefined") return;
+  const assetBase = resolveAssetBase(assetBaseUrl);
+  configureMathlive(assetBase);
+
+  if (options.stylesheet !== false) {
+    preloadEmbedStylesheet(assetBase);
+  }
+  const engineBaseUrl = `${assetBase}/engine/webSimple`;
+  if (options.engine !== false) {
+    preloadWebSimpleAssets(engineBaseUrl);
+  }
+  if (options.eagerRuntime !== false) {
+    try {
+      await loadWebSimpleRuntime(engineBaseUrl);
+    } catch {
+      // Preload is best-effort; mount will surface or retry errors when actually mounted.
+    }
+  }
+}
+
 interface EmbedAppProps {
   engineBaseUrl: string;
   locale: Locales;
@@ -169,8 +253,15 @@ interface EmbedAppProps {
   showLocaleSwitcher: boolean;
   initialScene: LightspearInitialScene;
   exposeGlobalController: boolean;
+  hideLoadingOverlay: boolean;
+  prewarmCas: boolean;
+  runtimeTimeoutMs?: number;
+  appletTimeoutMs?: number;
+  maxRuntimeRetries?: number;
+  signal?: AbortSignal;
   onReady: (controller: LightspearController) => void;
   onError: (error: Error) => void;
+  onProgress?: (event: LightspearProgressEvent) => void;
   onLocaleChange: (locale: Locales) => void;
 }
 
@@ -204,6 +295,13 @@ function EmbedApp(props: EmbedAppProps) {
           initialScene={props.initialScene}
           onControllerReady={props.onReady}
           onEngineError={props.onError}
+          onProgress={props.onProgress}
+          signal={props.signal}
+          hideLoadingOverlay={props.hideLoadingOverlay}
+          prewarmCas={props.prewarmCas}
+          runtimeTimeoutMs={props.runtimeTimeoutMs}
+          appletTimeoutMs={props.appletTimeoutMs}
+          maxRuntimeRetries={props.maxRuntimeRetries}
           exposeGlobalController={props.exposeGlobalController}
           keyboardScope="root"
         />
@@ -224,13 +322,28 @@ export function mountLightspearWorkbench(
   container: HTMLElement,
   options: LightspearWorkbenchMountOptions = {},
 ): Promise<MountedLightspearWorkbench> {
+  if (options.signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+
   if (!localesLoaded) {
     loadAllLocalesSync();
     localesLoaded = true;
   }
 
   const assetBase = resolveAssetBase(options.assetBaseUrl);
+  const engineBaseUrl = `${assetBase}/engine/webSimple`;
   configureMathlive(assetBase);
+
+  // Start WebSimple preload + script fetch immediately in parallel with React's first render,
+  // eliminating the React mount -> useEffect -> nocache.js -> cache.js waterfall.
+  preloadWebSimpleAssets(engineBaseUrl);
+  void loadWebSimpleRuntime(engineBaseUrl, {
+    timeoutMs: options.runtimeTimeoutMs,
+    maxRetries: options.maxRuntimeRetries,
+  }).catch(() => {
+    // Errors are surfaced through CanvasHost's mountLightspear call.
+  });
 
   if (activeWorkbenchCount > 0) {
     console.warn(
@@ -294,9 +407,23 @@ export function mountLightspearWorkbench(
 
   return new Promise<MountedLightspearWorkbench>((resolve, reject) => {
     let settled = false;
+    const externalSignal = options.signal;
+
+    const detachAbortListener = () => {
+      externalSignal?.removeEventListener("abort", handleAbort);
+    };
+
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
+      detachAbortListener();
+      handle.destroy();
+      reject(createAbortError());
+    };
 
     const handleReady = (ctrl: LightspearController) => {
       if (destroyed) return;
+      detachAbortListener();
       controller = ctrl;
       try {
         lastEmittedXml = ctrl.api.getXML();
@@ -319,6 +446,7 @@ export function mountLightspearWorkbench(
     };
 
     const handleError = (error: Error) => {
+      detachAbortListener();
       try {
         options.onError?.(error);
       } catch (err) {
@@ -339,18 +467,25 @@ export function mountLightspearWorkbench(
       if (destroyed) return;
       reactRoot.render(
         <EmbedApp
-            engineBaseUrl={`${assetBase}/engine/webSimple`}
-            locale={locale}
-            readOnly={readOnly}
-            showHeader={options.showHeader ?? false}
-            showExamples={options.showExamples ?? false}
-            showLocaleSwitcher={options.showLocaleSwitcher ?? false}
-            initialScene={initialScene}
-            exposeGlobalController={options.exposeGlobalController ?? false}
-            onReady={handleReady}
-            onError={handleError}
-            onLocaleChange={handleLocaleChange}
-          />,
+          engineBaseUrl={engineBaseUrl}
+          locale={locale}
+          readOnly={readOnly}
+          showHeader={options.showHeader ?? false}
+          showExamples={options.showExamples ?? false}
+          showLocaleSwitcher={options.showLocaleSwitcher ?? false}
+          initialScene={initialScene}
+          exposeGlobalController={options.exposeGlobalController ?? false}
+          hideLoadingOverlay={options.hideLoadingOverlay ?? false}
+          prewarmCas={options.prewarmCas ?? false}
+          runtimeTimeoutMs={options.runtimeTimeoutMs}
+          appletTimeoutMs={options.appletTimeoutMs}
+          maxRuntimeRetries={options.maxRuntimeRetries}
+          signal={externalSignal}
+          onReady={handleReady}
+          onError={handleError}
+          onProgress={options.onProgress}
+          onLocaleChange={handleLocaleChange}
+        />,
       );
     };
 
@@ -404,6 +539,7 @@ export function mountLightspearWorkbench(
       },
       destroy() {
         if (destroyed) return;
+        detachAbortListener();
         if (changeTimer !== null && !readOnly) {
           clearChangeTimer();
           emitChange();
@@ -422,6 +558,14 @@ export function mountLightspearWorkbench(
         rootEl.remove();
       },
     };
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        handleAbort();
+        return;
+      }
+      externalSignal.addEventListener("abort", handleAbort, { once: true });
+    }
 
     render();
   });

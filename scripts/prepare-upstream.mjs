@@ -256,12 +256,31 @@ function applyEuplPatches() {
     "if (asyncCode != null && !asyncCode.isLoaded()",
   );
 
-  // 6. Enable Java 17 source level for GWT compiler in web-common (required by common Java 17 code)
-  replaceText(
-    "source/web/web-common/build.gradle.kts",
-    'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n}',
-    'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n    sourceLevel = "17"\n}',
-  );
+  // 6. Enable Java 17 source level and disable GWT runAsync code splitting (eliminates
+  // inline script eval in __installRunAsyncCode for strict CSP + eliminates 7 XHR boot roundtrips)
+  {
+    const gradlePath = path.join(UPSTREAM_DIR, "source/web/web-common/build.gradle.kts");
+    let gradleSrc = fs.readFileSync(gradlePath, "utf8");
+    const targetBlock = 'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n}';
+    const upgradedBlock =
+      'gwt {\n    modules.add("org.geogebra.web.WebSimple")\n    sourceLevel = "17"\n}\n\ntasks.named<org.docstr.gwt.GwtCompileTask>("gwtCompile") {\n    args("-XdisableRunAsync")\n}';
+    if (!gradleSrc.includes('args("-XdisableRunAsync")')) {
+      if (gradleSrc.includes(targetBlock)) {
+        gradleSrc = gradleSrc.replace(targetBlock, upgradedBlock);
+      } else if (gradleSrc.includes('sourceLevel = "17"\n}')) {
+        gradleSrc = gradleSrc.replace(
+          'sourceLevel = "17"\n}',
+          'sourceLevel = "17"\n}\n\ntasks.named<org.docstr.gwt.GwtCompileTask>("gwtCompile") {\n    args("-XdisableRunAsync")\n}',
+        );
+      } else {
+        throw new Error("Could not patch gwtCompile block in source/web/web-common/build.gradle.kts");
+      }
+      fs.writeFileSync(gradlePath, gradleSrc, "utf8");
+      console.log("[patch] Patched source/web/web-common/build.gradle.kts (Java 17 + -XdisableRunAsync)");
+    } else {
+      console.log("[patch] Already applied: source/web/web-common/build.gradle.kts");
+    }
+  }
 
   // 7. 60fps canvas rendering: direct coalesced rAF repaint + direct background draw (skip 14MB bgImage blit)
   replaceText(
@@ -563,6 +582,93 @@ import org.geogebra.gwtutil.JsRunnable;`,
 \t}
 
 \tpublic void setDisplayStyle(String objName, String style) {`,
+  );
+
+  // 11. Strict CSP compliance: remove inline <script> injection of runtime helpers
+  // (clipboardJs, fflateJs, base64Js, domvas, xmlUtil, rewritePHYS are served externally
+  // as `webSimple/js/ggb-helpers.js` and loaded via `<script src>` before renderGGBElement)
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/js/ResourcesInjector.java",
+    `\t\tJavaScriptInjector.inject(GuiResourcesSimple.INSTANCE.clipboardJs());
+
+\t\tJavaScriptInjector.inject(GuiResourcesSimple.INSTANCE.fflateJs(), true, false);
+\t\tJavaScriptInjector.inject(GuiResourcesSimple.INSTANCE.base64Js());
+\t\tJavaScriptInjector.inject(GuiResourcesSimple.INSTANCE.domvas());
+
+\t\tinjectResourcesGUI(ae);
+
+\t\tJavaScriptInjector.inject(GuiResourcesSimple.INSTANCE.xmlUtil());`,
+    `\t\t// Runtime JS helpers are loaded externally via <script src=".../js/ggb-helpers.js"> for strict CSP.
+\t\tinjectResourcesGUI(ae);`,
+  );
+
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/GgbAPIW.java",
+    `\t\t\tJavaScriptInjector.inject(GuiResourcesSimple.INSTANCE.rewritePHYS());`,
+    `\t\t\t// rewrite_pHYs.min.js is loaded externally via ggb-helpers.js for strict CSP.`,
+  );
+
+  // 12. Strict CSP compliance: load Opentype math fonts via external <script src> instead of inline injection
+  replaceText(
+    "source/web/renderer-web/src/main/java/com/himamis/retex/renderer/web/font/opentype/Opentype.java",
+    `\t\tif (checkPreloadNative(familyName, PreloadFontResources.INSTANCE.jlm_cmss10())
+\t\t\t\t|| checkPreloadNative(familyName, PreloadFontResources.INSTANCE.jlm_cmsy10())
+\t\t\t\t|| checkPreloadNative(familyName, PreloadFontResources.INSTANCE.jlm_cmex10())) {
+\t\t\treturn;
+\t\t}`,
+    `\t\t// Preloaded inline fonts disabled for strict CSP; external <script src> path below loads them cleanly.`,
+  );
+
+  // 13. Strict CSP compliance + bundle trim: disable QuickJS Emscripten inline injection (~732 KB saved)
+  replaceText(
+    "source/web/web-common/src/main/java/org/geogebra/web/html5/main/scripting/Sandbox.java",
+    `\tstatic Promise<Object> loadContext(Object exportedApi, SandboxConverter converter) {
+\t\tif (QuickJS.get() == null) {
+
+\t\t\treturn new Promise<>((resolve, reject) -> {
+\t\t\t\tGWT.runAsync(QuickJS.class, new RunAsyncCallback() {
+\t\t\t\t\t@Override
+\t\t\t\t\tpublic void onFailure(Throwable throwable) {
+\t\t\t\t\t\tLog.error("Could not load sandbox");
+\t\t\t\t\t}
+
+\t\t\t\t\t@Override
+\t\t\t\t\tpublic void onSuccess() {
+\t\t\t\t\t\tJavaScriptInjector.inject(QuickJSResources.INSTANCE.qjs());
+\t\t\t\t\t\tresolve.onInvoke(QuickJS.afterLibraryLoaded(exportedApi, converter));
+\t\t\t\t\t}
+\t\t\t\t});
+\t\t\t});
+\t\t} else {
+\t\t\treturn QuickJS.afterLibraryLoaded(exportedApi, converter);
+\t\t}
+\t}`,
+    `\tstatic Promise<Object> loadContext(Object exportedApi, SandboxConverter converter) {
+\t\treturn Promise.reject("QuickJS sandbox disabled in Lightspear WebSimple");
+\t}`,
+  );
+
+  // 14. Defense-in-depth: never emit inline <script> elements from JavaScriptInjector.inject
+  replaceText(
+    "source/web/gwtutil/src/main/java/org/geogebra/gwtutil/JavaScriptInjector.java",
+    `\tpublic static void inject(TextResource scriptResource, boolean noDefine, boolean asModule) {
+\t\tString name = scriptResource.getName();
+\t\tif (DomGlobal.document.getElementById(name) == null) {
+\t\t\tHTMLScriptElement element = createScriptElement(name);
+\t\t\tif (asModule) {
+\t\t\t\telement.type = "module";
+\t\t\t}
+\t\t\tif (noDefine) {
+\t\t\t\telement.text = "(function(define){" + scriptResource.getText() + "})()";
+\t\t\t} else {
+\t\t\t\telement.text = scriptResource.getText();
+\t\t\t}
+\t\t\tDomGlobal.document.head.appendChild(element);
+\t\t}
+\t}`,
+    `\tpublic static void inject(TextResource scriptResource, boolean noDefine, boolean asModule) {
+\t\t// Inline <script> injection is disabled for strict CSP compliance; external scripts are loaded via loadJS.
+\t}`,
   );
 }
 

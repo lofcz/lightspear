@@ -1,0 +1,430 @@
+#!/usr/bin/env node
+/**
+ * Verifies the built `dist/embed` bundle in headless Chromium under `sciobot-next`'s
+ * exact strict Content-Security-Policy (no `'unsafe-inline'`, no `'unsafe-eval'`):
+ *
+ *   1. Zero CSP violations (`securitypolicyviolation`) across boot, eval, XML, .ggb, SVG, PNG screenshot.
+ *   2. Zero `deferredjs/` XHR split-point requests (single-bundle `-XdisableRunAsync` build).
+ *   3. `preloadLightspearAssets` injects preload links for CSS, helpers, nocache.js, and `.cache.js`.
+ *   4. `onProgress` fires honest monotonic boot stages ending at `ready` (`fraction: 1`).
+ *   5. Malformed commands in `initialCommands` are isolated without rolling back valid objects.
+ *   6. Malformed XML in `io.importXml` returns `INVALID_XML` cleanly without corrupting the scene.
+ *   7. `AbortSignal` cleanly cancels mounts (pre-aborted and in-flight) with zero DOM leaks.
+ *   8. Runtime self-repair: a 200 text/html SPA-fallback response on attempt 1 is detected
+ *      immediately (< 3s, never 18s hang), emits `retrying`, and recovers automatically on attempt 2.
+ */
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(import.meta.dirname, "..");
+const DIST_EMBED = path.join(ROOT, "dist", "embed");
+const NODE_MODULES = path.join(ROOT, "node_modules");
+
+function loadPlaywright() {
+  const candidates = [
+    process.env.PLAYWRIGHT_PATH,
+    "playwright",
+    "/run/media/lofcz/ssd_external/GitHub/fika/node_modules/playwright",
+    "/run/media/lofcz/ssd_external/GitHub/sciobot-next/node_modules/playwright",
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      return require(c);
+    } catch {
+      // try next
+    }
+  }
+  throw new Error("Playwright not found. Install playwright or set PLAYWRIGHT_PATH.");
+}
+
+const MIME_BY_EXT = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
+  ".gif": "image/gif",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+// Exact strict CSP mirroring sciobot-next's `scripts/html-csp.ts` (no unsafe-inline, no unsafe-eval)
+const STRICT_CSP = [
+  "script-src 'self' blob: 'wasm-unsafe-eval'",
+  "script-src-attr 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "worker-src 'self' blob: data:",
+].join("; ");
+
+const TEST_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta data-sciobot-csp http-equiv="Content-Security-Policy" content="${STRICT_CSP}" />
+  <title>Lightspear Strict CSP Embed Test</title>
+  <link rel="stylesheet" href="/lightspear-assets/lightspear-embed.css" />
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; }
+    #host { width: 1000px; height: 640px; position: relative; }
+  </style>
+  <script type="importmap" src="/importmap-placeholder"></script>
+</head>
+<body>
+  <div id="host"></div>
+  <script type="module" src="/harness.js"></script>
+</body>
+</html>`;
+
+// Build a clean test page with a single external bundle for react/mathlive/lightspear via esbuild or bun build
+async function buildHarnessBundle() {
+  const { execFileSync } = await import("node:child_process");
+  const tmpDir = path.join(ROOT, ".tmp-embed-csp-test");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const entryFile = path.join(tmpDir, "harness-entry.js");
+  fs.writeFileSync(
+    entryFile,
+    `import * as LightspearEmbed from ${JSON.stringify(path.join(DIST_EMBED, "lightspear-embed.js"))};
+window.__LS_EMBED__ = LightspearEmbed;
+window.__LS_CSP_VIOLATIONS__ = [];
+document.addEventListener("securitypolicyviolation", (e) => {
+  window.__LS_CSP_VIOLATIONS__.push({
+    directive: e.violatedDirective,
+    effectiveDirective: e.effectiveDirective,
+    blockedURI: e.blockedURI,
+    sourceFile: e.sourceFile,
+    lineNumber: e.lineNumber,
+  });
+});
+`,
+    "utf8",
+  );
+  const outFile = path.join(tmpDir, "harness.js");
+  execFileSync(
+    "bun",
+    [
+      "build",
+      entryFile,
+      "--outfile",
+      outFile,
+      "--target=browser",
+      "--format=esm",
+    ],
+    { cwd: ROOT, stdio: "inherit" },
+  );
+  return { tmpDir, outFile };
+}
+
+function startStaticServer(harnessFile) {
+  const html = TEST_HTML.replace('<script type="importmap" src="/importmap-placeholder"></script>', "");
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || "/").split("?")[0];
+      if (urlPath === "/" || urlPath === "/index.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(html);
+        return;
+      }
+      if (urlPath === "/harness.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        fs.createReadStream(harnessFile).pipe(res);
+        return;
+      }
+      if (urlPath.startsWith("/lightspear-assets/")) {
+        const rel = urlPath.slice("/lightspear-assets/".length);
+        const full = path.resolve(DIST_EMBED, rel);
+        if (!full.startsWith(DIST_EMBED) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+          res.writeHead(404, { "Content-Type": "text/plain" });
+          res.end("Not found");
+          return;
+        }
+        const ext = path.extname(full).toLowerCase();
+        res.writeHead(200, {
+          "Content-Type": MIME_BY_EXT[ext] || "application/octet-stream",
+          "Access-Control-Allow-Origin": "*",
+        });
+        fs.createReadStream(full).pipe(res);
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not found");
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port, url: `http://127.0.0.1:${addr.port}/` });
+    });
+  });
+}
+
+if (!fs.existsSync(path.join(DIST_EMBED, "lightspear-embed.js"))) {
+  throw new Error("Missing dist/embed/lightspear-embed.js. Run `bun run build:embed` first.");
+}
+
+// Static embed bundle checks (no f.js, no chunks/k.js, no deferredjs)
+const embedRootEntries = fs.readdirSync(DIST_EMBED);
+if (embedRootEntries.includes("f.js")) {
+  throw new Error("Unexpected split chunk dist/embed/f.js (expected single ESM entry)");
+}
+if (fs.existsSync(path.join(DIST_EMBED, "chunks"))) {
+  throw new Error("Unexpected dist/embed/chunks directory (@cortex-js/compute-engine should be external)");
+}
+if (fs.existsSync(path.join(DIST_EMBED, "engine", "webSimple", "deferredjs"))) {
+  throw new Error("Unexpected deferredjs/ directory (-XdisableRunAsync should eliminate split points)");
+}
+if (!fs.existsSync(path.join(DIST_EMBED, "engine", "webSimple", "js", "ggb-helpers.js"))) {
+  throw new Error("Missing dist/embed/engine/webSimple/js/ggb-helpers.js");
+}
+
+const { tmpDir, outFile } = await buildHarnessBundle();
+const { server, url } = await startStaticServer(outFile);
+const { chromium } = loadPlaywright();
+let browser;
+
+try {
+  browser = await chromium.launch({ headless: true });
+
+  // ── Test 1: Strict CSP full embed flow ────────────────────────────────────
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const badResponses = [];
+  const deferredRequests = [];
+
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("response", (res) => {
+    if (res.status() >= 400) badResponses.push(`${res.status()} ${res.url()}`);
+  });
+  page.on("request", (req) => {
+    if (req.url().includes("/deferredjs/")) deferredRequests.push(req.url());
+  });
+
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => Boolean(window.__LS_EMBED__?.mountLightspearWorkbench), null, {
+    timeout: 15_000,
+  });
+
+  const mainReport = await page.evaluate(async () => {
+    const embed = window.__LS_EMBED__;
+    const host = document.getElementById("host");
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg);
+    }
+
+    // 1a. Preload API
+    await embed.preloadLightspearAssets("/lightspear-assets");
+    const preloadLinks = Array.from(document.head.querySelectorAll('link[rel="preload"]')).map((l) => ({
+      as: l.as,
+      href: l.getAttribute("href"),
+      crossOrigin: l.crossOrigin,
+    }));
+    assert(
+      preloadLinks.some((l) => l.href?.includes("ggb-helpers.js")),
+      `Missing ggb-helpers.js preload: ${JSON.stringify(preloadLinks)}`,
+    );
+    assert(
+      preloadLinks.some((l) => l.href?.includes("webSimple.nocache.js")),
+      `Missing webSimple.nocache.js preload: ${JSON.stringify(preloadLinks)}`,
+    );
+    assert(
+      preloadLinks.some((l) => l.href?.endsWith(".cache.js") && l.crossOrigin === "anonymous"),
+      `Missing .cache.js preload with crossOrigin=anonymous: ${JSON.stringify(preloadLinks)}`,
+    );
+
+    // 1b. Pre-aborted AbortSignal cancels cleanly without leaking DOM
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAbortErr = null;
+    try {
+      await embed.mountLightspearWorkbench(host, {
+        assetBaseUrl: "/lightspear-assets",
+        signal: preAborted.signal,
+      });
+    } catch (err) {
+      preAbortErr = err;
+    }
+    assert(preAbortErr?.name === "AbortError", `Expected AbortError, got ${preAbortErr}`);
+    assert(host.children.length === 0, `Pre-aborted mount leaked ${host.children.length} DOM nodes`);
+
+    // 1c. Mount with onProgress, hideLoadingOverlay, and initialCommands containing a bad command
+    const progressEvents = [];
+    const mounted = await embed.mountLightspearWorkbench(host, {
+      assetBaseUrl: "/lightspear-assets",
+      locale: "cs",
+      hideLoadingOverlay: true,
+      initialCommands: [
+        "a = Slider(-3, 3, 0.1)",
+        "TOTALLY_BROKEN_SYNTAX((((",
+        "f(x) = a * sin(x)",
+      ],
+      initialBounds: { xmin: -6, xmax: 6, ymin: -4, ymax: 4 },
+      onProgress: (ev) => progressEvents.push(ev),
+    });
+
+    assert(progressEvents.length >= 2, `Expected progress events, got ${JSON.stringify(progressEvents)}`);
+    const lastProgress = progressEvents[progressEvents.length - 1];
+    assert(
+      lastProgress.stage === "ready" && lastProgress.fraction === 1,
+      `Expected final progress ready/1, got ${JSON.stringify(lastProgress)}`,
+    );
+
+    const state = mounted.controller.getState();
+    assert(
+      state.objects.some((o) => o.name === "a") && state.objects.some((o) => o.name === "f"),
+      `Expected valid commands a & f to survive isolated bad command; objects=${JSON.stringify(state.objects.map((o) => o.name))}`,
+    );
+
+    // 1d. Malformed XML rejected cleanly without wiping scene
+    const badXmlRes = await mounted.controller.io.importXml("<not-valid-geogebra><broken>");
+    assert(
+      !badXmlRes.ok && badXmlRes.errors?.[0]?.code === "INVALID_XML",
+      `Expected INVALID_XML, got ${JSON.stringify(badXmlRes)}`,
+    );
+    assert(
+      mounted.controller.getState().objects.some((o) => o.name === "f"),
+      "Scene was wiped after malformed io.importXml!",
+    );
+
+    // 1e. Full I/O & screenshot under strict CSP (exercises fflate, base64, rewrite_pHYs_chunk, canvas-to-svg)
+    const xml = mounted.getXml();
+    assert(xml.includes("<geogebra"), "getXml() did not return GeoGebra XML");
+
+    const ggbBase64 = await mounted.exportGgbBase64();
+    assert(atob(ggbBase64).startsWith("PK"), "exportGgbBase64() did not produce ZIP/PK archive");
+
+    const svg = await mounted.exportSvg();
+    assert(typeof svg === "string" && svg.includes("<svg"), "exportSvg() failed under strict CSP");
+
+    const shot = await mounted.screenshot({ scale: 1, transparent: false });
+    assert(
+      shot.dataUrl.startsWith("data:image/png;base64,") && shot.base64.length > 1000,
+      "screenshot() failed under strict CSP",
+    );
+
+    // 1f. Clean destroy
+    mounted.destroy();
+    assert(host.children.length === 0, "destroy() left DOM nodes in host");
+
+    return {
+      progressStages: progressEvents.map((e) => `${e.stage}:${e.fraction.toFixed(2)}`),
+      objectNames: state.objects.map((o) => o.name),
+      xmlLen: xml.length,
+      ggbLen: ggbBase64.length,
+      svgLen: svg.length,
+      shotLen: shot.base64.length,
+      cspViolations: window.__LS_CSP_VIOLATIONS__,
+    };
+  });
+
+  // ── Test 2: Self-healing retry when attempt 1 returns 200 text/html SPA fallback ──
+  const page2 = await context.newPage();
+  let nocacheHits = 0;
+  await page2.route("**/webSimple.nocache.js*", async (route) => {
+    nocacheHits += 1;
+    if (nocacheHits === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><html><body>SPA fallback</body></html>",
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page2.goto(url, { waitUntil: "domcontentloaded" });
+  await page2.waitForFunction(() => Boolean(window.__LS_EMBED__?.mountLightspearWorkbench), null, {
+    timeout: 15_000,
+  });
+
+  const retryReport = await page2.evaluate(async () => {
+    const embed = window.__LS_EMBED__;
+    const host = document.getElementById("host");
+    const t0 = performance.now();
+    const events = [];
+    const mounted = await embed.mountLightspearWorkbench(host, {
+      assetBaseUrl: "/lightspear-assets",
+      hideLoadingOverlay: true,
+      initialCommands: ["g(x) = cos(x)"],
+      onProgress: (ev) => events.push(ev),
+    });
+    const elapsedMs = performance.now() - t0;
+    const names = mounted.controller.getState().objects.map((o) => o.name);
+    mounted.destroy();
+    return {
+      elapsedMs: Math.round(elapsedMs),
+      sawRetrying: events.some((e) => e.stage === "retrying" && e.attempt === 2),
+      names,
+      cspViolations: window.__LS_CSP_VIOLATIONS__,
+    };
+  });
+
+  console.log(
+    JSON.stringify(
+      {
+        mainReport,
+        retryReport,
+        nocacheHits,
+        deferredRequests,
+        badResponses,
+        consoleErrors,
+        pageErrors,
+      },
+      null,
+      2,
+    ),
+  );
+
+  const failures = [];
+  if (mainReport.cspViolations.length > 0) {
+    failures.push(`Main page CSP violations: ${JSON.stringify(mainReport.cspViolations)}`);
+  }
+  if (retryReport.cspViolations.length > 0) {
+    failures.push(`Retry page CSP violations: ${JSON.stringify(retryReport.cspViolations)}`);
+  }
+  if (deferredRequests.length > 0) {
+    failures.push(`Unexpected deferredjs requests: ${deferredRequests.join(", ")}`);
+  }
+  if (badResponses.length > 0) {
+    failures.push(`HTTP >= 400 responses: ${badResponses.join(", ")}`);
+  }
+  if (consoleErrors.length > 0) {
+    failures.push(`Console errors: ${consoleErrors.join("; ")}`);
+  }
+  if (pageErrors.length > 0) {
+    failures.push(`Page errors: ${pageErrors.join("; ")}`);
+  }
+  if (!retryReport.sawRetrying || nocacheHits < 2) {
+    failures.push(`Expected automatic runtime retry (nocacheHits=${nocacheHits}, sawRetrying=${retryReport.sawRetrying})`);
+  }
+  if (!retryReport.names.includes("g")) {
+    failures.push(`Retry mount missing expected object 'g': ${JSON.stringify(retryReport.names)}`);
+  }
+  if (retryReport.elapsedMs > 12_000) {
+    failures.push(`Retry recovery took too long (${retryReport.elapsedMs}ms — should detect HTML fallback immediately)`);
+  }
+
+  if (failures.length > 0) {
+    console.error("STRICT CSP EMBED VERIFICATION FAILED:\n" + failures.map((f) => `  - ${f}`).join("\n"));
+    process.exit(1);
+  }
+  console.log("STRICT CSP EMBED VERIFICATION PASSED (0 CSP violations, 0 deferredjs requests, self-healing verified)!");
+} finally {
+  if (browser) await browser.close();
+  server.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}

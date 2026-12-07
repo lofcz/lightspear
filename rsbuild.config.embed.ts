@@ -6,6 +6,18 @@ const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url
   version: string;
 };
 
+function readWebSimplePermutation(): string {
+  try {
+    const mappingsPath = new URL("./public/engine/webSimple/compilation-mappings.txt", import.meta.url);
+    const firstLine = fs.readFileSync(mappingsPath, "utf8").split(/\r?\n/)[0]?.trim() ?? "";
+    return firstLine.endsWith(".cache.js") ? firstLine : "";
+  } catch {
+    return "";
+  }
+}
+
+const webSimplePermutation = readWebSimplePermutation();
+
 /** Every embed rule that would otherwise target the host page is re-rooted here. */
 const EMBED_ROOT = ".ls-embed-root";
 /**
@@ -94,6 +106,7 @@ export default defineConfig({
     },
     define: {
       __LIGHTSPEAR_VERSION__: JSON.stringify(pkg.version),
+      __LIGHTSPEAR_WEBSIMPLE_PERMUTATION__: JSON.stringify(webSimplePermutation),
     },
   },
   server: {
@@ -120,7 +133,13 @@ export default defineConfig({
     },
     // MathLive registers the page-global `<math-field>` element and virtual keyboard; share the
     // host's copy so static configuration (fontsDirectory) and element identity stay consistent.
-    externals: [/^mathlive(\/.*)?$/],
+    // `@cortex-js/compute-engine` is dynamically imported on demand and listed in `dependencies`;
+    // using Rspack's `"import ..."` external emits a native `import("@cortex-js/compute-engine")`
+    // with zero nested chunk loader (`import("./" + ...)`), preventing host context-module bloat.
+    externals: [
+      /^mathlive(\/.*)?$/,
+      { "@cortex-js/compute-engine": "import @cortex-js/compute-engine" },
+    ],
     filenameHash: false,
     filename: {
       js: "[name].js",
@@ -130,6 +149,11 @@ export default defineConfig({
     sourceMap: false,
     cleanDistPath: true,
     legalComments: "none",
+  },
+  performance: {
+    chunkSplit: {
+      strategy: "all-in-one",
+    },
   },
   tools: {
     htmlPlugin: false,

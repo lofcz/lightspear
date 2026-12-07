@@ -11,10 +11,35 @@ bun run build:embed    # Builds dist/types, dist/embed/lightspear-embed.js, engi
 
 | Artifact / Export | Path | Purpose |
 | --- | --- | --- |
-| `lightspear` / `lightspear/embed` | `dist/embed/lightspear-embed.js` | ESM exports: `mountLightspear`, `EuclidianMode` |
-| TypeScript declarations | `dist/types/embed/index.d.ts` | Full controller, command, and engine types |
+| `lightspear` / `lightspear/embed` | `dist/embed/lightspear-embed.js` | ESM exports: `mountLightspear`, `mountLightspearWorkbench`, `preloadLightspearAssets`, `EuclidianMode` |
+| Stylesheet | `dist/embed/lightspear-embed.css` | Scoped workbench stylesheet (`.ls-embed-root`) |
+| TypeScript declarations | `dist/types/embed/index.d.ts` | Full controller, command, progress, and engine types |
 | `lightspear/agentic-manifest.json` | `dist/embed/agentic-manifest.json` | Static JSON manifest (`{ name, version, domains, commands }`) |
-| Engine runtime assets | `dist/embed/engine/webSimple/*` | Self-hosted `webSimple.nocache.js` + compiled permutations |
+| Engine runtime assets | `dist/embed/engine/webSimple/*` | Self-hosted strict-CSP `webSimple.nocache.js`, `js/ggb-helpers.js`, and single compiled permutation |
+| MathLive fonts | `dist/embed/mathlive-fonts/*` | Self-hosted MathLive `.woff2` fonts |
+
+## Strict CSP Compatibility
+
+WebSimple is compiled with `-XdisableRunAsync` (zero `deferredjs/` XHR split points, zero inline `__installRunAsyncCode`) and all runtime JS helpers are served externally from `engine/webSimple/js/ggb-helpers.js`, so Lightspear runs under strict `script-src 'self'` policies without `'unsafe-inline'` or `'unsafe-eval'`.
+
+## Preloading Assets
+
+Call `preloadLightspearAssets(assetBaseUrl)` ahead of mounting (e.g., on hover or while AI generates a graph) to inject `<link rel="preload">` hints for CSS, helpers, `webSimple.nocache.js`, and its compiled `.cache.js` permutation and warm up the runtime early:
+
+```ts
+import { preloadLightspearAssets, mountLightspearWorkbench } from "lightspear/embed";
+
+void preloadLightspearAssets("/lightspear-assets");
+
+const controller = new AbortController();
+const mounted = await mountLightspearWorkbench(container, {
+  assetBaseUrl: "/lightspear-assets",
+  locale: "cs",
+  hideLoadingOverlay: true,
+  signal: controller.signal,
+  onProgress: (ev) => console.log(ev.stage, ev.fraction),
+});
+```
 
 ## Serving Engine Assets
 

@@ -11,6 +11,9 @@ const DST_ENGINE = path.join(DIST_EMBED, "engine");
 if (!fs.existsSync(path.join(SRC_ENGINE, "webSimple", "webSimple.nocache.js"))) {
   throw new Error("Missing public/engine/webSimple/webSimple.nocache.js. Run `bun run engine:build` first.");
 }
+if (!fs.existsSync(path.join(SRC_ENGINE, "webSimple", "js", "ggb-helpers.js"))) {
+  throw new Error("Missing public/engine/webSimple/js/ggb-helpers.js. Run `bun run engine:build` first.");
+}
 
 fs.rmSync(DST_ENGINE, { recursive: true, force: true });
 fs.mkdirSync(DST_ENGINE, { recursive: true });

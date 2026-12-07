@@ -1,4 +1,6 @@
 export { EuclidianMode } from "../engine/types";
+export { loadWebSimpleRuntime, preloadWebSimpleAssets } from "../engine/loader";
+export type { LoadWebSimpleRuntimeOptions } from "../engine/loader";
 export { getComputeEngine } from "../cas/cortexCas";
 export type {
   CasCallOp,
@@ -10,7 +12,13 @@ export type {
   CasSolveResult,
   ParsedCasCall,
 } from "../cas/cortexCas";
-export type { EuclidianModeValue, EngineMountOptions, GgbApi } from "../engine/types";
+export type {
+  EuclidianModeValue,
+  EngineMountOptions,
+  GgbApi,
+  LightspearBootStage,
+  LightspearProgressEvent,
+} from "../engine/types";
 export type {
   LightspearAgentCommand,
   LightspearAxesVisible,
@@ -60,9 +68,10 @@ export type {
 
 export { mountLightspear } from "./core";
 export type { MountLightspearResult } from "./core";
-export { mountLightspearWorkbench } from "./workbench";
+export { mountLightspearWorkbench, preloadLightspearAssets } from "./workbench";
 export type {
   LightspearLocale,
+  LightspearPreloadOptions,
   LightspearWorkbenchBounds,
   LightspearWorkbenchChange,
   LightspearWorkbenchMountOptions,

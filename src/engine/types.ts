@@ -147,6 +147,31 @@ export interface GgbApi {
   remove(): void;
 }
 
+export type LightspearBootStage =
+  | "preload"
+  | "runtime-script"
+  | "runtime-bundle"
+  | "applet-init"
+  | "scene-load"
+  | "ready"
+  | "retrying";
+
+export interface LightspearProgressEvent {
+  stage: LightspearBootStage;
+  /** Normalized boot progress in [0, 1]. */
+  fraction: number;
+  /** Optional stage detail (e.g. asset name, fallback source, retry reason). */
+  detail?: string;
+  /** Completed item count during multi-step scene loading. */
+  completed?: number;
+  /** Total item count during multi-step scene loading. */
+  total?: number;
+  /** Current attempt number (1-based) when `stage === "retrying"`. */
+  attempt?: number;
+  /** Maximum attempts when `stage === "retrying"`. */
+  maxAttempts?: number;
+}
+
 export interface EngineMountOptions {
   /** Base URL serving the compiled WebSimple folder (default: '/engine/webSimple'). */
   assetBaseUrl?: string;
@@ -159,6 +184,16 @@ export interface EngineMountOptions {
   enableLabelDrags?: boolean;
   xml?: string;
   ggbBase64?: string;
+  /** Optional progress callback for engine boot stages. */
+  onProgress?: (event: LightspearProgressEvent) => void;
+  /** Optional abort signal to cancel an in-flight mount cleanly. */
+  signal?: AbortSignal;
+  /** Timeout per WebSimple runtime load attempt in ms. Default `18000`. */
+  runtimeTimeoutMs?: number;
+  /** Timeout for `renderGGBElement` applet initialization in ms. Default `15000`. */
+  appletTimeoutMs?: number;
+  /** Automatic cache-busted retries if the WebSimple runtime script fails or stalls. Default `1`. */
+  maxRuntimeRetries?: number;
 }
 
 export interface MountedEngine {

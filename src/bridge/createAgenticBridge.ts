@@ -50,6 +50,7 @@ import {
   parseEuclidianViewXml,
   parseMacrosXml,
   parseSliderXml,
+  parseXmlDocument,
   patchSliderElementXml,
 } from "./xmlUtils";
 
@@ -931,18 +932,27 @@ function inspectObject(
 function evalSingleCommand(api: GgbApi, cmd: string): { ok: boolean; labels: string[] } {
   const trimmed = cmd.trim();
   if (!trimmed) return { ok: false, labels: [] };
-  const labelResult =
-    typeof api.evalCommandGetLabelsNoException === "function"
-      ? api.evalCommandGetLabelsNoException(trimmed)
-      : api.evalCommandGetLabels(trimmed);
+  let labelResult: string | null | undefined;
+  try {
+    labelResult =
+      typeof api.evalCommandGetLabelsNoException === "function"
+        ? api.evalCommandGetLabelsNoException(trimmed)
+        : api.evalCommandGetLabels(trimmed);
+  } catch {
+    return { ok: false, labels: [] };
+  }
 
   if (labelResult === null || labelResult === undefined) {
     // Some commands (e.g. SetCoords / Delete) return null labels even when evalCommand succeeds
-    const boolResult =
-      typeof api.evalCommandNoException === "function"
-        ? api.evalCommandNoException(trimmed)
-        : api.evalCommand(trimmed);
-    return { ok: Boolean(boolResult), labels: [] };
+    try {
+      const boolResult =
+        typeof api.evalCommandNoException === "function"
+          ? api.evalCommandNoException(trimmed)
+          : api.evalCommand(trimmed);
+      return { ok: Boolean(boolResult), labels: [] };
+    } catch {
+      return { ok: false, labels: [] };
+    }
   }
 
   const labels = labelResult
@@ -1781,7 +1791,7 @@ export function createAgenticBridge(
 
   async function runSingle(
     command: LightspearAgentCommand,
-    opts: { commit: boolean; dryRun: boolean; emitEvents: boolean },
+    opts: { commit: boolean; dryRun: boolean; emitEvents: boolean; skipSnapshot?: boolean },
   ): Promise<LightspearCommandResult> {
     const cap = canExecute(command);
     if (!cap.ok) {
@@ -1798,14 +1808,15 @@ export function createAgenticBridge(
       !isHistoryCmd &&
       !(command.type === "cas.solve" && !payload.plotSolutions) &&
       !(command.type === "cas.differentiate" && !payload.plot);
-    const beforeXml = mayMutate ? api.getXML() : null;
+    const captureBefore = mayMutate && !opts.skipSnapshot;
+    const beforeXml = captureBefore ? api.getXML() : null;
     const beforeMacroXml =
-      mayMutate && (command.type === "io.importGgt" || command.type === "io.importGgb")
+      captureBefore && (command.type === "io.importGgt" || command.type === "io.importGgb")
         ? (api.getMacroXML?.() ?? "")
         : null;
     const beforeMacroIcons = beforeMacroXml !== null ? new Map(macroIconMap) : null;
-    const beforeSymbolicLatex = mayMutate ? new Map(symbolicLatexMap) : null;
-    const beforeCasResults = mayMutate ? new Map(casResultMap) : null;
+    const beforeSymbolicLatex = captureBefore ? new Map(symbolicLatexMap) : null;
+    const beforeCasResults = captureBefore ? new Map(casResultMap) : null;
 
     let result: LightspearCommandResult;
 
@@ -1826,6 +1837,13 @@ export function createAgenticBridge(
       if (result.ok && result.changed) {
         sceneVersion++;
         result.sceneVersion = sceneVersion;
+      }
+    } else if (mayMutate && opts.skipSnapshot) {
+      if (result.ok && result.changed) {
+        sceneVersion++;
+        result.sceneVersion = sceneVersion;
+      } else if (!result.ok) {
+        result.changed = false;
       }
     } else if (mayMutate && beforeXml !== null) {
       if (!result.ok || opts.dryRun) {
@@ -2994,9 +3012,23 @@ export function createAgenticBridge(
         if (typeof payload.xml !== "string" || !payload.xml.trim()) {
           return makeError(cmd, "INVALID_PAYLOAD", "io.importXml requires non-empty 'xml'", "xml");
         }
+        const trimmedXml = payload.xml.trim();
+        const parsedXml = parseXmlDocument(trimmedXml);
+        if (
+          !parsedXml ||
+          (parsedXml.getElementsByTagName("geogebra").length === 0 &&
+            parsedXml.getElementsByTagName("construction").length === 0)
+        ) {
+          return makeError(
+            cmd,
+            "INVALID_XML",
+            "Invalid or malformed GeoGebra construction XML (expected <geogebra> or <construction>)",
+            "xml",
+          );
+        }
         clearAllSliderAnimations();
         explicitSliderSteps.clear();
-        api.setXML(payload.xml);
+        api.setXML(trimmedXml);
         symbolicLatexMap.clear();
         casResultMap.clear();
         sliderMetaCache.clear();
@@ -3060,16 +3092,39 @@ export function createAgenticBridge(
         mergeMacroIcons(inspected.icons);
 
         const normalizedBase64 = normalizeArchiveBase64(rawBase64);
-        await new Promise<void>((resolve) => {
+        const beforeBase64Xml = api.getXML();
+        await new Promise<void>((resolve, reject) => {
           let settled = false;
+          let pollTimer: ReturnType<typeof setInterval> | null = null;
           const finish = () => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            if (pollTimer !== null) clearInterval(pollTimer);
             resolve();
           };
           const timer = setTimeout(finish, 400);
-          api.setBase64(normalizedBase64, finish);
+          try {
+            api.setBase64(normalizedBase64, finish);
+          } catch (err) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(err);
+            }
+            return;
+          }
+          // GgbAPIW.setBase64 expects a global function name in JsEval.callNativeFunction,
+          // so closure callbacks don't fire; resolve immediately once XML updates (~20ms).
+          pollTimer = setInterval(() => {
+            try {
+              if (api.getXML() !== beforeBase64Xml) {
+                finish();
+              }
+            } catch {
+              // Keep waiting until safety timer
+            }
+          }, 20);
         });
         symbolicLatexMap.clear();
         casResultMap.clear();
@@ -3435,6 +3490,7 @@ export function createAgenticBridge(
           commit: false,
           dryRun: false,
           emitEvents: false,
+          skipSnapshot: atomic,
         });
         results.push(res);
         if (res.changed) anyChanged = true;

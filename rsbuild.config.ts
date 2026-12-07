@@ -6,6 +6,18 @@ const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url
   version: string;
 };
 
+function readWebSimplePermutation(): string {
+  try {
+    const mappingsPath = new URL("./public/engine/webSimple/compilation-mappings.txt", import.meta.url);
+    const firstLine = fs.readFileSync(mappingsPath, "utf8").split(/\r?\n/)[0]?.trim() ?? "";
+    return firstLine.endsWith(".cache.js") ? firstLine : "";
+  } catch {
+    return "";
+  }
+}
+
+const webSimplePermutation = readWebSimplePermutation();
+
 export default defineConfig(({ command }) => {
   const isDev = command === "dev";
   const isCI = process.env.CI === "true" || process.env.CI === "1";
@@ -24,6 +36,7 @@ export default defineConfig(({ command }) => {
       },
       define: {
         __LIGHTSPEAR_VERSION__: JSON.stringify(pkg.version),
+        __LIGHTSPEAR_WEBSIMPLE_PERMUTATION__: JSON.stringify(webSimplePermutation),
       },
     },
     output: {
