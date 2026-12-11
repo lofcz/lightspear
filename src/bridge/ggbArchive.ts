@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 
 export interface InspectedGgbArchive {
   kind: "ggb" | "ggt";
@@ -183,4 +183,27 @@ export function inspectGgbArchive(base64OrBytes: string | Uint8Array): Inspected
   throw new Error(
     "Invalid .ggb/.ggt archive: missing geogebra.xml and geogebra_macro.xml",
   );
+}
+
+/**
+ * Rewrites the construction XML (`geogebra.xml`) inside a `.ggb` archive and returns the
+ * re-packed archive as base64. Returns the input unchanged when it is not a `.ggb` archive.
+ */
+export function rewriteArchiveConstructionXml(base64: string, rewrite: (xml: string) => string): string {
+  try {
+    const bytes = base64ToBytes(base64);
+    if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return base64;
+    const entries = unzipSync(bytes);
+    const key =
+      Object.keys(entries).find((k) => normalizeEntryPath(k).toLowerCase() === "geogebra.xml") ??
+      Object.keys(entries).find((k) => getBasename(normalizeEntryPath(k)).toLowerCase() === "geogebra.xml");
+    if (!key) return base64;
+    const before = strFromU8(entries[key]);
+    const after = rewrite(before);
+    if (after === before) return base64;
+    entries[key] = strToU8(after);
+    return bytesToBase64(zipSync(entries));
+  } catch {
+    return base64;
+  }
 }

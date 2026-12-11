@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { createRequire } from "node:module";
-import { strToU8, zipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -156,7 +156,10 @@ try {
   await Promise.race([serverReady, new Promise((r) => setTimeout(r, 8000))]);
   await waitForServer(URL);
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+  });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
 
@@ -976,6 +979,82 @@ try {
     },
     { euclidianMode: EuclidianMode, expectedManifest: diskManifest, ggtBase64: sampleGgtBase64 },
   );
+
+  // Authored view vs. canvas-dependent live viewport (driven from Node: needs real resizes).
+  {
+    const t0 = Date.now();
+    const name = "view: resizes never change exported XML; deliberate view changes do";
+    try {
+      const authoredXml = `<geogebra format="5.0"><gui><window width="900" height="700"/></gui><euclidianView>
+	<size width="800" height="600"/>
+	<coordSystem xZero="400" yZero="300" scale="50" yscale="50"/>
+</euclidianView><construction title="" author="" date=""><element type="point" label="A"><show object="true" label="true"/><coords x="1" y="1" z="1"/></element></construction></geogebra>`;
+      const readView = (xml) => {
+        const size = /<euclidianView>[\s\S]*?<size width="([^"]+)" height="([^"]+)"/.exec(xml);
+        const cs = /<coordSystem xZero="([^"]+)" yZero="([^"]+)" scale="([^"]+)"/.exec(xml);
+        const win = /<window width="([^"]+)" height="([^"]+)"/.exec(xml);
+        if (!size || !cs) return null;
+        const [w, h, x0, y0, s] = [size[1], size[2], cs[1], cs[2], cs[3]].map(Number);
+        return {
+          w, h, scale: s,
+          window: win ? `${win[1]}x${win[2]}` : null,
+          xmin: -x0 / s, xmax: (w - x0) / s, ymin: -(h - y0) / s, ymax: y0 / s,
+          cx: (w / 2 - x0) / s, cy: (y0 - h / 2) / s,
+        };
+      };
+      const state = () =>
+        page.evaluate(() => ({ exported: window.__lightspear.getXml(), live: window.__lightspear.api.getXML() }));
+      const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+
+      const imported = await page.evaluate((xml) => window.__lightspear.io.importXml(xml), authoredXml);
+      check(imported.ok, "io.importXml failed: " + JSON.stringify(imported.errors));
+      await page.waitForTimeout(200);
+      let s = await state();
+      let exp = readView(s.exported);
+      let live = readView(s.live);
+      check(exp && exp.w === 800 && exp.h === 600 && near(exp.scale, 50), "exported view is not the authored one: " + JSON.stringify(exp));
+      check(exp.window === "900x700", "exported <window> is not the authored one: " + exp.window);
+      check(live && near(live.cx, 0, 1e-3) && near(live.cy, 0, 1e-3), "authored view is not centered in the canvas: " + JSON.stringify(live));
+      check(live.xmin <= -8 + 1e-6 && live.xmax >= 8 - 1e-6 && live.ymin <= -6 + 1e-6 && live.ymax >= 6 - 1e-6, "authored region does not fit the canvas: " + JSON.stringify(live));
+      const exportedBefore = s.exported;
+
+      await page.setViewportSize({ width: 940, height: 640 });
+      await page.waitForTimeout(700);
+      s = await state();
+      live = readView(s.live);
+      check(s.exported === exportedBefore, "a window resize changed the exported XML");
+      check(near(live.cx, 0, 1e-3) && near(live.cy, 0, 1e-3), "resize moved the authored center: " + JSON.stringify(live));
+      check(live.xmin <= -8 + 1e-6 && live.xmax >= 8 - 1e-6 && live.ymin <= -6 + 1e-6 && live.ymax >= 6 - 1e-6, "authored region left the resized canvas: " + JSON.stringify(live));
+
+      const added = await page.evaluate(() => window.__lightspear.objects.eval("B=(2,2)"));
+      check(added.ok, "objects.eval failed");
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(700);
+      const undone = await page.evaluate(() => window.__lightspear.history.undo());
+      check(undone.ok, "history.undo failed");
+      s = await state();
+      check(s.exported === exportedBefore, "undo after a resize restored a different view than the authored one");
+
+      const zoomed = await page.evaluate(() => window.__lightspear.view.zoom({ factor: 2 }));
+      check(zoomed.ok, "view.zoom failed");
+      s = await state();
+      exp = readView(s.exported);
+      live = readView(s.live);
+      check(s.exported !== exportedBefore, "a deliberate zoom did not reach the exported XML");
+      check(exp && near(exp.scale, live.scale) && exp.w === live.w, "exported view after zoom is not the live one: " + JSON.stringify({ exp, live }));
+
+      const ggb = await page.evaluate(() => window.__lightspear.io.exportGgb());
+      check(ggb.ok, "io.exportGgb failed");
+      const archiveXml = strFromU8(unzipSync(new Uint8Array(Buffer.from(ggb.data.base64, "base64")))["geogebra.xml"]);
+      const archiveView = readView(archiveXml);
+      check(archiveView && near(archiveView.scale, exp.scale) && archiveView.w === exp.w, "exported .ggb does not carry the authored view");
+
+      suiteReport.push({ name, ok: true, ms: Date.now() - t0 });
+    } catch (err) {
+      suiteReport.push({ name, ok: false, ms: Date.now() - t0, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
 
   for (const r of suiteReport) {
     if (r.ok) {

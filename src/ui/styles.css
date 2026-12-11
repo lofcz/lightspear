@@ -256,6 +256,38 @@ input {
   will-change: auto;
 }
 
+/* Narrow, upright workbench (a phone held upright): the list docks under the canvas so the graph
+   keeps the full width and stays visible while sliders move. Opening and closing is instant; the
+   canvas then fits the authored view into its new size. */
+.ls-workspace[data-dock="bottom"] {
+  flex-direction: column-reverse;
+}
+
+.ls-workspace[data-dock="bottom"] .ls-sidebar,
+.ls-workspace[data-dock="bottom"][data-sidebar-phase] .ls-sidebar {
+  position: relative;
+  top: auto;
+  bottom: auto;
+  left: auto;
+  width: auto;
+  flex: 0 0 44%;
+  min-height: 0;
+  transform: none !important;
+  border-right: none;
+  border-top: 1px solid var(--ls-border-strong);
+  box-shadow: 0 -1px 8px rgba(15, 23, 42, 0.05);
+  will-change: auto;
+}
+
+.ls-workspace[data-dock="bottom"][data-sidebar-phase="closed"] .ls-sidebar {
+  display: none;
+}
+
+.ls-workspace[data-dock="bottom"] .ls-expand-sidebar-btn {
+  top: auto;
+  bottom: 12px;
+}
+
 .ls-sidebar-toolbar {
   height: 42px;
   padding: 0 8px;

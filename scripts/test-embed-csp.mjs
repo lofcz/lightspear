@@ -190,7 +190,10 @@ const { chromium } = loadPlaywright();
 let browser;
 
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+  });
 
   // ── Test 1: Strict CSP full embed flow ────────────────────────────────────
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });

@@ -1,4 +1,5 @@
 import type { GgbApi } from "../engine/types";
+import type { EngineViewport } from "../engine/viewport";
 import {
   casDifferentiate,
   casEvaluate,
@@ -40,6 +41,7 @@ import type {
 import {
   inspectGgbArchive,
   normalizeArchiveBase64,
+  rewriteArchiveConstructionXml,
   type InspectedGgbArchive,
 } from "./ggbArchive";
 import {
@@ -965,6 +967,7 @@ function evalSingleCommand(api: GgbApi, cmd: string): { ok: boolean; labels: str
 export function createAgenticBridge(
   api: GgbApi,
   onDestroy: () => void,
+  viewport: EngineViewport,
 ): LightspearController {
   let destroyed = false;
   let sceneVersion = 0;
@@ -1218,7 +1221,7 @@ export function createAgenticBridge(
     casOverride?: Map<string, string>,
   ): HistoryEntry {
     return {
-      xml: xmlOverride ?? api.getXML(),
+      xml: xmlOverride ?? viewport.exportXml(),
       symbolicLatex: new Map(symbolicOverride ?? symbolicLatexMap),
       casResults: new Map(casOverride ?? casResultMap),
     };
@@ -1248,7 +1251,7 @@ export function createAgenticBridge(
     const prevSuppress = suppressNativeEvents;
     suppressNativeEvents = true;
     try {
-      api.setXML(entry.xml);
+      viewport.loadXml(entry.xml);
       restoreSymbolicLatexMap(entry.symbolicLatex);
       restoreCasResultMap(entry.casResults);
       sliderMetaCache.clear();
@@ -1750,6 +1753,9 @@ export function createAgenticBridge(
   const onClient = (raw: Record<string, unknown>) => {
     if (suppressNativeEvents || destroyed) return;
     emit({ type: "clientEvent", sceneVersion, raw });
+    if (raw && (raw[0] === "viewChanged2D" || raw.type === "viewChanged2D")) {
+      emit({ type: "viewChanged", sceneVersion });
+    }
     if (raw && raw[0] === "setMode") {
       const modeNum = Number(raw[2]);
       if (Number.isFinite(modeNum)) {
@@ -1809,7 +1815,7 @@ export function createAgenticBridge(
       !(command.type === "cas.solve" && !payload.plotSolutions) &&
       !(command.type === "cas.differentiate" && !payload.plot);
     const captureBefore = mayMutate && !opts.skipSnapshot;
-    const beforeXml = captureBefore ? api.getXML() : null;
+    const beforeXml = captureBefore ? viewport.exportXml() : null;
     const beforeMacroXml =
       captureBefore && (command.type === "io.importGgt" || command.type === "io.importGgb")
         ? (api.getMacroXML?.() ?? "")
@@ -1848,10 +1854,10 @@ export function createAgenticBridge(
     } else if (mayMutate && beforeXml !== null) {
       if (!result.ok || opts.dryRun) {
         // Only invoke expensive api.setXML (~200ms) if the engine actually mutated!
-        if (api.getXML() !== beforeXml) {
+        if (viewport.exportXml() !== beforeXml) {
           suppressNativeEvents = true;
           try {
-            api.setXML(beforeXml);
+            viewport.loadXml(beforeXml);
             if (beforeSymbolicLatex) restoreSymbolicLatexMap(beforeSymbolicLatex);
             if (beforeCasResults) restoreCasResultMap(beforeCasResults);
             sliderMetaCache.clear();
@@ -2942,7 +2948,9 @@ export function createAgenticBridge(
         const beforeNative = captureHistoryEntry();
         api.undo();
         sliderMetaCache.clear();
-        const afterXml = api.getXML();
+        // Native undo restores the canvas view it once saw; the authored view stays.
+        viewport.refit();
+        const afterXml = viewport.exportXml();
         const changed = afterXml !== beforeNative.xml;
         if (changed) {
           redoStack.push(beforeNative);
@@ -2980,7 +2988,8 @@ export function createAgenticBridge(
         const beforeNative = captureHistoryEntry();
         api.redo();
         sliderMetaCache.clear();
-        const afterXml = api.getXML();
+        viewport.refit();
+        const afterXml = viewport.exportXml();
         const changed = afterXml !== beforeNative.xml;
         if (changed) {
           undoStack.push(beforeNative);
@@ -3005,7 +3014,7 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: false,
           sceneVersion,
-          data: { xml: api.getXML() },
+          data: { xml: viewport.exportXml() },
         };
 
       case "io.importXml": {
@@ -3028,7 +3037,7 @@ export function createAgenticBridge(
         }
         clearAllSliderAnimations();
         explicitSliderSteps.clear();
-        api.setXML(trimmedXml);
+        viewport.loadXml(trimmedXml);
         symbolicLatexMap.clear();
         casResultMap.clear();
         sliderMetaCache.clear();
@@ -3049,7 +3058,7 @@ export function createAgenticBridge(
           type: cmd.type,
           changed: false,
           sceneVersion,
-          data: { base64: api.getBase64(false) },
+          data: { base64: rewriteArchiveConstructionXml(api.getBase64(false), viewport.withAuthoredView) },
         };
 
       case "io.importGgb": {
@@ -3129,6 +3138,7 @@ export function createAgenticBridge(
         symbolicLatexMap.clear();
         casResultMap.clear();
         sliderMetaCache.clear();
+        viewport.adoptView(inspected.constructionXml ?? "");
 
         // Ensure embedded macros inside .ggb are surfaced even if setBase64 did not register them
         if (inspected.macroXml && typeof api.addMacroXML === "function" && readMacros().length === 0) {
@@ -3472,7 +3482,7 @@ export function createAgenticBridge(
     const dryRun = Boolean(options.dryRun);
 
     return enqueue(async () => {
-      const preBatchXml = api.getXML();
+      const preBatchXml = viewport.exportXml();
       const preBatchVersion = sceneVersion;
       const preBatchSymbolicLatex = new Map(symbolicLatexMap);
       const preBatchCasResults = new Map(casResultMap);
@@ -3502,7 +3512,7 @@ export function createAgenticBridge(
       if ((failed && atomic) || dryRun) {
         suppressNativeEvents = true;
         try {
-          api.setXML(preBatchXml);
+          viewport.loadXml(preBatchXml);
           restoreSymbolicLatexMap(preBatchSymbolicLatex);
           restoreCasResultMap(preBatchCasResults);
           sliderMetaCache.clear();
@@ -3562,6 +3572,7 @@ export function createAgenticBridge(
 
   const controller: LightspearController = {
     api,
+    getXml: () => viewport.exportXml(),
     getState: snapshot,
     inspectObjectFast,
     inspectObjectsFast,

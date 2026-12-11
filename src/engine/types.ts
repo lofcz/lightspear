@@ -1,3 +1,5 @@
+import type { EngineViewport, ViewportResizeAnchor } from "./viewport";
+
 /**
  * EuclidianView tool mode constants verified directly against
  * upstream EuclidianConstants.java.
@@ -173,6 +175,12 @@ export interface LightspearProgressEvent {
 }
 
 export interface EngineMountOptions {
+  /**
+   * Decides how the next canvas resize treats the visible region: `"fit"` (default) fits the
+   * authored view into the new canvas, `"left"` keeps everything pixel-locked to the moved left
+   * edge (a host's own sidebar sliding in or out).
+   */
+  resizeAnchor?: () => ViewportResizeAnchor;
   /** Base URL serving the compiled WebSimple folder (default: '/engine/webSimple'). */
   assetBaseUrl?: string;
   width?: number;
@@ -198,5 +206,7 @@ export interface EngineMountOptions {
 
 export interface MountedEngine {
   api: GgbApi;
+  /** Authored view vs. canvas-dependent live viewport (see {@link EngineViewport}). */
+  viewport: EngineViewport;
   destroy(): void;
 }

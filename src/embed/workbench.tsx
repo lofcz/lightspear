@@ -28,7 +28,10 @@ export interface LightspearWorkbenchBounds {
 }
 
 export interface LightspearWorkbenchChange {
-  /** Full construction XML (`api.getXML()`), suitable for persistence and `initialXml`. */
+  /**
+   * Full construction XML (`controller.getXml()`), suitable for persistence and `initialXml`. Its
+   * graphics view is the authored one, so it does not change when the canvas is resized.
+   */
   xml: string;
   summary: LightspearSceneSummary;
 }
@@ -67,8 +70,8 @@ export interface LightspearWorkbenchMountOptions {
   onReady?: (controller: LightspearController) => void;
   /**
    * Debounced callback fired after the construction changes (add/remove/update/rename/clear,
-   * agent commands, undo/redo). Not fired for the initial load, while `readOnly`, or when the XML
-   * is unchanged since the last emission.
+   * agent commands, undo/redo, a pan or zoom by the user). Not fired for the initial load, while
+   * `readOnly`, for canvas resizes, or when the XML is unchanged since the last emission.
    */
   onChange?: (snapshot: LightspearWorkbenchChange) => void;
   /** Debounce for `onChange` in milliseconds. Default `800`. */
@@ -116,6 +119,7 @@ const MUTATION_EVENTS = new Set<LightspearBridgeEvent["type"]>([
   "objectUpdated",
   "objectRenamed",
   "sceneChanged",
+  "viewChanged",
 ]);
 
 let localesLoaded = false;
@@ -386,7 +390,7 @@ export function mountLightspearWorkbench(
     if (!controller || !options.onChange) return;
     let xml: string;
     try {
-      xml = controller.api.getXML();
+      xml = controller.getXml();
     } catch {
       return;
     }
@@ -426,7 +430,7 @@ export function mountLightspearWorkbench(
       detachAbortListener();
       controller = ctrl;
       try {
-        lastEmittedXml = ctrl.api.getXML();
+        lastEmittedXml = ctrl.getXml();
       } catch {
         lastEmittedXml = null;
       }
@@ -515,7 +519,7 @@ export function mountLightspearWorkbench(
         render();
       },
       getXml() {
-        return requireController().api.getXML();
+        return requireController().getXml();
       },
       async exportGgbBase64() {
         const res = await requireController().io.exportGgb();

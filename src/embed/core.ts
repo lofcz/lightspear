@@ -15,6 +15,6 @@ export async function mountLightspear(
   options: EngineMountOptions = {},
 ): Promise<MountLightspearResult> {
   const mounted = await mountWebSimpleEngine(host, options);
-  const controller = createAgenticBridge(mounted.api, mounted.destroy);
+  const controller = createAgenticBridge(mounted.api, mounted.destroy, mounted.viewport);
   return { controller };
 }

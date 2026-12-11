@@ -1,4 +1,5 @@
 import { parseEuclidianViewXml } from "../bridge/xmlUtils";
+import { createViewportTracker, fitFrameRect } from "./viewport";
 import type {
   EngineMountOptions,
   GgbApi,
@@ -804,18 +805,27 @@ export async function mountWebSimpleEngine(
   container.style.width = "";
   container.style.height = "";
 
-  // Enforce initial 1:1 equal-aspect square viewport on mount
+  // A resize that has started but not settled; live view changes during it are layout, not authoring.
+  let layoutPending = false;
+  const viewport = createViewportTracker(api, () => layoutPending);
+
+  // Initial view: the XML's own view fitted into this canvas, else a 1:1 equal-aspect default.
   try {
-    const initialViewport = readViewportState(api, initialWidth, initialHeight) ?? {
-      xmin: -initialWidth / 2 / DEFAULT_SCALE,
-      xmax: initialWidth / 2 / DEFAULT_SCALE,
-      ymin: -initialHeight / 2 / DEFAULT_SCALE,
-      ymax: initialHeight / 2 / DEFAULT_SCALE,
-      cx: 0,
-      cy: 0,
-      scale: DEFAULT_SCALE,
-    };
-    applyEqualAspectViewport(api, initialWidth, initialHeight, initialViewport);
+    if (options.xml) {
+      viewport.adoptView(options.xml);
+    } else {
+      const initialViewport = readViewportState(api, initialWidth, initialHeight) ?? {
+        xmin: -initialWidth / 2 / DEFAULT_SCALE,
+        xmax: initialWidth / 2 / DEFAULT_SCALE,
+        ymin: -initialHeight / 2 / DEFAULT_SCALE,
+        ymax: initialHeight / 2 / DEFAULT_SCALE,
+        cx: 0,
+        cy: 0,
+        scale: DEFAULT_SCALE,
+      };
+      applyEqualAspectViewport(api, initialWidth, initialHeight, initialViewport);
+      viewport.adoptLive();
+    }
   } catch {
     // Ignore transient viewport sync errors
   }
@@ -836,6 +846,7 @@ export async function mountWebSimpleEngine(
   let resizeEpoch = 0;
 
   const onResize = typeof options.onResize === "function" ? options.onResize : undefined;
+  const resizeAnchor = typeof options.resizeAnchor === "function" ? options.resizeAnchor : undefined;
 
   const applyPendingResize = () => {
     rafId = null;
@@ -855,6 +866,9 @@ export async function mountWebSimpleEngine(
     lastW = w;
     lastH = h;
     lastLeft = nextLeft;
+    // A pan or zoom since the last layout pass is the user's view: record it before the canvas moves.
+    viewport.sync();
+    layoutPending = true;
     const epoch = ++resizeEpoch;
 
     if (settleRafId !== null) {
@@ -867,7 +881,10 @@ export async function mountWebSimpleEngine(
     }
 
     try {
-      const viewport = readViewportState(api, prevW, prevH);
+      // The host's own sidebar morph keeps the drawing pixel-locked to the moving left edge; every
+      // other resize (window, container, fullscreen, rotation) fits the authored view again.
+      const anchorLeft = Math.abs(deltaLeft) > 1 && resizeAnchor?.() === "left";
+      const liveViewport = anchorLeft || !viewport.authored ? readViewportState(api, prevW, prevH) : null;
       // Clear any inline pixel lock GeoGebra wrote onto `container`
       container.style.width = "";
       container.style.height = "";
@@ -875,57 +892,67 @@ export async function mountWebSimpleEngine(
       container.style.width = "";
       container.style.height = "";
       api.recalculateEnvironments();
-      const targetBounds = viewport
-        ? computeResizedBounds(w, h, viewport, deltaLeft)
-        : null;
+      const authored = viewport.authored;
+      const targetBounds = anchorLeft
+        ? liveViewport
+          ? computeResizedBounds(w, h, liveViewport, deltaLeft)
+          : null
+        : authored
+          ? fitFrameRect(authored, w, h)
+          : liveViewport
+            ? computeResizedBounds(w, h, liveViewport)
+            : null;
 
       // GeoGebra's WebSimple `setSizeSimple` updates EuclidianView width asynchronously inside
       // `deferredOnResize()` (GWT Scheduler.scheduleDeferred / setTimeout 0). Calling
       // `setCoordSystem` before `EuclidianView.width` reflects `w` stretches xScale by oldW/newW.
       // Wait for the backing view width to match `w` (typically 0-1 tick), then apply exact 1:1 bounds.
-      if (targetBounds) {
-        let attempts = 0;
-        const applyWhenReady = () => {
-          settleRafId = null;
-          if (destroyed || epoch !== resizeEpoch) return;
-          try {
-            container.style.width = "";
-            container.style.height = "";
-            const xml = api.getXML();
-            const ev = xml ? parseEuclidianViewXml(xml, { fallbackWidth: w, fallbackHeight: h }) : null;
-            const ready =
-              !ev ||
-              !ev.hasExplicitSize ||
-              (Math.abs(ev.canvasSize.width - w) <= 4 && Math.abs(ev.canvasSize.height - h) <= 4);
-            if (!ready && attempts < 10) {
-              attempts += 1;
-              settleRafId = window.requestAnimationFrame(applyWhenReady);
-              return;
-            }
+      let attempts = 0;
+      const applyWhenReady = () => {
+        settleRafId = null;
+        if (destroyed || epoch !== resizeEpoch) return;
+        try {
+          container.style.width = "";
+          container.style.height = "";
+          const xml = api.getXML();
+          const ev = xml ? parseEuclidianViewXml(xml, { fallbackWidth: w, fallbackHeight: h }) : null;
+          const ready =
+            !ev ||
+            !ev.hasExplicitSize ||
+            (Math.abs(ev.canvasSize.width - w) <= 4 && Math.abs(ev.canvasSize.height - h) <= 4);
+          if (!ready && attempts < 10) {
+            attempts += 1;
+            settleRafId = window.requestAnimationFrame(applyWhenReady);
+            return;
+          }
+          if (targetBounds) {
             api.setCoordSystem(
               targetBounds.xmin,
               targetBounds.xmax,
               targetBounds.ymin,
               targetBounds.ymax,
             );
-          } catch {
-            // Ignore transient settle errors
           }
-        };
-        // Check right after GWT's scheduleDeferred microtask/macrotask via setTimeout(0) -> rAF
-        settleTimerId = window.setTimeout(() => {
-          settleTimerId = null;
-          if (!destroyed && epoch === resizeEpoch) {
-            applyWhenReady();
-          }
-        }, 0);
-      }
+        } catch {
+          // Ignore transient settle errors
+        }
+        viewport.markLayout();
+        layoutPending = false;
+      };
+      // Check right after GWT's scheduleDeferred microtask/macrotask via setTimeout(0) -> rAF
+      settleTimerId = window.setTimeout(() => {
+        settleTimerId = null;
+        if (!destroyed && epoch === resizeEpoch) {
+          applyWhenReady();
+        }
+      }, 0);
 
       if (!destroyed) {
         onResize?.(w, h);
       }
     } catch {
       // Ignore transient resize errors during teardown
+      layoutPending = false;
     }
   };
 
@@ -968,6 +995,7 @@ export async function mountWebSimpleEngine(
 
   return {
     api,
+    viewport,
     destroy() {
       if (destroyed) return;
       destroyed = true;

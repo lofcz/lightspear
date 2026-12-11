@@ -374,6 +374,8 @@ export interface LightspearBridgeEvent {
     | "objectUpdated"
     | "objectRenamed"
     | "modeChanged"
+    /** The live graphics view moved (pan, zoom, resize). Exported XML changes only when the user moved it. */
+    | "viewChanged"
     | "clientEvent"
     | "commandApplied"
     | "commandFailed"
@@ -412,6 +414,12 @@ export interface LightspearObjectPatch {
 
 export interface LightspearController {
   readonly api: GgbApi;
+  /**
+   * Construction XML for persistence. Its graphics view is the authored one (from loaded XML or a
+   * deliberate pan, zoom or view command), so canvas resizes never change it. `api.getXML()` keeps
+   * returning the live, canvas-dependent view.
+   */
+  getXml(): string;
   getState(): LightspearSceneSnapshot;
   inspectObjectFast(name: string): LightspearSceneObject | null;
   inspectObjectsFast(names?: string[]): LightspearSceneObject[];

@@ -7,8 +7,10 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ChevronsDown,
   ChevronsLeft,
   ChevronsRight,
+  ChevronsUp,
   Download,
   Globe,
   Home,
@@ -50,8 +52,11 @@ import { GraphSettingsPopover } from "./components/GraphSettingsPopover";
 import { LightspearLogo } from "./components/LightspearLogo";
 import {
   LightspearWorkbenchUiContext,
+  dockForSize,
+  useWorkbenchDock,
   useWorkbenchReadOnly,
   type LightspearWorkbenchUiOptions,
+  type WorkbenchDock,
 } from "./workbenchOptions";
 
 /** Initial content applied once after the engine mounts. */
@@ -373,6 +378,10 @@ const CanvasHost = memo(function CanvasHost({
       assetBaseUrl,
       showAxes: true,
       showGrid: true,
+      // Only the workbench's own sidebar morph keeps the drawing pixel-locked; any other resize
+      // (window, host layout, fullscreen, rotation) fits the authored view into the new canvas.
+      resizeAnchor: () =>
+        el.closest<HTMLElement>(".ls-workspace")?.dataset.sidebarAnchor === "left" ? "left" : "fit",
       onProgress: emitProgress,
       signal: mountAbort.signal,
       runtimeTimeoutMs,
@@ -722,6 +731,7 @@ const SidebarToolbar = memo(function SidebarToolbar({
 }) {
   const { LL } = useI18nContext();
   const readOnly = useWorkbenchReadOnly();
+  const dock = useWorkbenchDock();
   const isReady = useLightspearStore((s) => s.status === "ready");
   const editListMode = useLightspearStore((s) => s.editListMode);
   const hasObjects = useLightspearStore((s) => s.objectOrder.length > 0);
@@ -859,7 +869,7 @@ const SidebarToolbar = memo(function SidebarToolbar({
               aria-label={LL.sidebar.hideList()}
               onClick={() => useLightspearStore.getState().setSidebarCollapsed(true)}
             >
-              <ChevronsLeft size={16} />
+              {dock === "bottom" ? <ChevronsDown size={16} /> : <ChevronsLeft size={16} />}
             </button>
           </Tooltip.Trigger>
           <Tooltip.Portal>
@@ -1001,6 +1011,7 @@ const ExpandSidebarButton = memo(
   forwardRef<HTMLButtonElement>(function ExpandSidebarButton(_props, ref) {
     const { LL } = useI18nContext();
     const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
+    const dock = useWorkbenchDock();
 
     return (
       <Tooltip.Root>
@@ -1015,11 +1026,11 @@ const ExpandSidebarButton = memo(
             tabIndex={sidebarCollapsed ? 0 : -1}
             onClick={() => useLightspearStore.getState().setSidebarCollapsed(false)}
           >
-            <ChevronsRight size={17} />
+            {dock === "bottom" ? <ChevronsUp size={17} /> : <ChevronsRight size={17} />}
           </button>
         </Tooltip.Trigger>
         <Tooltip.Portal>
-          <Tooltip.Content className="ls-tooltip" side="right" sideOffset={6}>
+          <Tooltip.Content className="ls-tooltip" side={dock === "bottom" ? "top" : "right"} sideOffset={6}>
             {LL.sidebar.showList()}
             <Tooltip.Arrow className="ls-tooltip-arrow" />
           </Tooltip.Content>
@@ -1316,13 +1327,36 @@ export function LightspearWorkbench({
   const keyboardScopeRef = useRef(keyboardScope);
   keyboardScopeRef.current = keyboardScope;
   const lastPointerInsideRef = useRef(false);
+  const [dock, setDock] = useState<WorkbenchDock>("side");
+  const dockRef = useRef<WorkbenchDock>(dock);
+  dockRef.current = dock;
+
+  // Dock the expression list under the canvas when the workbench is narrow and upright.
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const update = (width: number, height: number) => {
+      const next = dockForSize(width, height);
+      setDock((prev) => (prev === next ? prev : next));
+    };
+    const rect = shell.getBoundingClientRect();
+    update(rect.width, rect.height);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[entries.length - 1]?.contentRect;
+      if (box) update(box.width, box.height);
+    });
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, []);
+
   const handleLocaleChange = useCallback(
     (next: Locales) => {
       onLocaleChange?.(next);
     },
     [onLocaleChange],
   );
-  const uiOptions = useMemo<LightspearWorkbenchUiOptions>(() => ({ readOnly }), [readOnly]);
+  const uiOptions = useMemo<LightspearWorkbenchUiOptions>(() => ({ readOnly, dock }), [readOnly, dock]);
 
   // Read-only: leave any editing state and return the canvas to the Move tool.
   const isReady = useLightspearStore((s) => s.status === "ready");
@@ -1428,13 +1462,41 @@ export function LightspearWorkbench({
       morphRafRef.current = null;
     }
 
-    if (reducedMotion) {
+    // Docked under the canvas, the list simply opens or closes and the graph refits the new canvas.
+    if (dockRef.current === "bottom") {
+      delete workspace.dataset.sidebarAnchor;
       if (sidebarCollapsed) {
         settleClosed();
       } else {
         settleOpen();
       }
       return;
+    }
+
+    // Beside the canvas, the drawing stays pixel-locked to the moving left edge while the list
+    // slides; the anchor is dropped once the canvas has settled at its new width.
+    let anchorRaf: number | null = null;
+    workspace.dataset.sidebarAnchor = "left";
+    const releaseAnchor = () => {
+      anchorRaf = window.requestAnimationFrame(() => {
+        anchorRaf = window.requestAnimationFrame(() => {
+          anchorRaf = null;
+          delete workspace.dataset.sidebarAnchor;
+        });
+      });
+    };
+
+    if (reducedMotion) {
+      if (sidebarCollapsed) {
+        settleClosed();
+      } else {
+        settleOpen();
+      }
+      releaseAnchor();
+      return () => {
+        if (anchorRaf !== null) window.cancelAnimationFrame(anchorRaf);
+        delete workspace.dataset.sidebarAnchor;
+      };
     }
 
     const fromT = morphProgressRef.current;
@@ -1465,6 +1527,7 @@ export function LightspearWorkbench({
         } else {
           settleClosed();
         }
+        releaseAnchor();
       }
     };
 
@@ -1475,6 +1538,8 @@ export function LightspearWorkbench({
         window.cancelAnimationFrame(morphRafRef.current);
         morphRafRef.current = null;
       }
+      if (anchorRaf !== null) window.cancelAnimationFrame(anchorRaf);
+      delete workspace.dataset.sidebarAnchor;
     };
   }, [sidebarCollapsed]);
 
@@ -1701,6 +1766,7 @@ export function LightspearWorkbench({
       <div
         ref={workspaceRef}
         className="ls-workspace"
+        data-dock={dock}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}

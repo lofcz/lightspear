@@ -87,8 +87,22 @@ controller.destroy();
 | `enableLabelDrags` | `boolean` | `true` | Enables dragging object labels on canvas |
 | `xml` | `string` | — | Initial construction XML applied immediately after mount |
 | `ggbBase64` | `string` | — | Initial base64-encoded `.ggb` archive passed to applet init |
+| `resizeAnchor` | `() => "fit" \| "left"` | `"fit"` | How the next canvas resize treats the view: `"fit"` fits the authored view into the new canvas, `"left"` keeps the drawing pixel-locked to a moving left edge (your own sidebar sliding in or out) |
 
 `mountLightspear` attaches a `ResizeObserver` to the host container and resizes the WebSimple canvas automatically (`>= 200x180`). Always give the host element an explicit width and height (e.g., `h-full w-full` or fixed dimensions).
+
+### Authored view and persistence
+
+GeoGebra XML stores the graphics view as pixel offsets of a canvas of one size. Lightspear keeps that **authored view** apart from the live viewport:
+
+- Loaded XML or `.ggb` (`initialXml`, `io.importXml`, `io.importGgb`, undo/redo) sets the authored view, and Lightspear fits its whole region, centered, into the canvas it is shown on (a phone, a projector, a sidebar).
+- Window, container and fullscreen resizes only move the live viewport. They never change `controller.getXml()`, `io.exportXml`, `io.exportGgb` or the workbench's `onChange` snapshot, so a saved graph does not change because someone resized it.
+- A pan or zoom by the user and the `view.*` commands set a new authored view. The bridge emits `viewChanged` for live view moves; the workbench `onChange` fires only when the exported XML actually differs.
+- `controller.api.getXML()` still returns the live, canvas-dependent XML.
+
+### Workbench layout on narrow screens
+
+`mountLightspearWorkbench` measures its own box. When it is narrower than 720 px and at least as tall as it is wide (a phone held upright, a narrow split pane), the expression list docks under the canvas instead of beside it, so the graph keeps the full width while sliders move. The hide/show list buttons then collapse the list downwards and bring it back up. The `.ls-workspace` element carries `data-dock="side" | "bottom"` for host styling.
 
 ## React Integration
 
