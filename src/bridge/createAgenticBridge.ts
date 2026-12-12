@@ -1445,6 +1445,11 @@ export function createAgenticBridge(
     return result;
   }
 
+  // Numbers a host moved through the quiet fast path since the last undo point. The drag itself
+  // emits nothing; the commit on release reports them once, so the change reaches subscribers
+  // (the store, the embed's onChange) like any other deliberate edit.
+  const fastMovedNames = new Set<string>();
+
   function setNumericValueFast(name: string, value: number, fromAnimator = false): boolean {
     if (destroyed || !name || !Number.isFinite(value)) return false;
     if (!api.exists(name)) return false;
@@ -1453,6 +1458,7 @@ export function createAgenticBridge(
     try {
       api.setValue(name, value);
       if (!fromAnimator) {
+        fastMovedNames.add(name);
         const anim = animatingSliders.get(name);
         if (anim) {
           anim.rawValue = value;
@@ -1477,6 +1483,13 @@ export function createAgenticBridge(
       api.setUndoPoint();
     } catch {
       // Best-effort undo checkpoint
+    }
+    if (fastMovedNames.size > 0) {
+      const moved = [...fastMovedNames];
+      fastMovedNames.clear();
+      for (const name of moved) {
+        if (api.exists(name)) emit({ type: "objectUpdated", sceneVersion, objectName: name });
+      }
     }
   }
 

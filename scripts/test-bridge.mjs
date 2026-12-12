@@ -372,6 +372,12 @@ try {
         assert((await ctrl.objects.get("h")).ok, "Dependent function h broke after sliders.update");
 
         // Warm-up + 60fps timing benchmark for setNumericValueFast
+        const fastEvents = [];
+        const stopFastEvents = ctrl.subscribe((ev) => {
+          if (ev.type === "objectUpdated" && ev.objectName === "k") fastEvents.push(ev);
+        });
+        ctrl.commitUndoPoint();
+        fastEvents.length = 0;
         assert(ctrl.setNumericValueFast("k", 0) === true, "setNumericValueFast warmup returned false");
         const iterations = 60;
         const t0 = performance.now();
@@ -385,6 +391,14 @@ try {
 
         const afterFast = ctrl.inspectObjectFast("k");
         assertApprox(afterFast.value, -3 + (iterations - 1) * 0.1, 1e-6, "slider value after fast loop");
+
+        // The drag is silent; the commit on release reports the moved slider once.
+        assert(fastEvents.length === 0, `setNumericValueFast emitted ${fastEvents.length} events during the drag`);
+        ctrl.commitUndoPoint();
+        assert(fastEvents.length === 1, `commitUndoPoint after a drag emitted ${fastEvents.length} objectUpdated events, expected 1`);
+        ctrl.commitUndoPoint();
+        assert(fastEvents.length === 1, "commitUndoPoint with nothing moved emitted an event");
+        stopFastEvents();
 
         // sliders.animate start & stop
         const animOn = await ctrl.sliders.animate("k", true, 1.5);

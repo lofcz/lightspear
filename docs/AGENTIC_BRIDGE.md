@@ -105,7 +105,7 @@ For interactive slider drags, animations, or per-frame reads where XML serializa
 
 - `setNumericValueFast(name: string, value: number): boolean`
   - Synchronously calls `api.setValue(name, value)` with native listener suppression enabled, skipping queue scheduling, XML capture, and undo checkpoints (typically `< 1ms` per call).
-  - Call `controller.commitUndoPoint()` once on pointer-up to record a single undo step.
+  - Call `controller.commitUndoPoint()` once on pointer-up to record a single undo step. That call also emits one `objectUpdated` per number moved since the last commit, so the workbench `onChange` saves a finished slider drag like any other edit. The drag itself stays silent.
 - `inspectObjectFast(name: string): LightspearSceneObject | null`
 - `inspectObjectsFast(names?: string[]): LightspearSceneObject[]`
   - Reads object properties synchronously while reusing an internal `sliderMetaCache` instead of re-parsing per-object XML on every read.

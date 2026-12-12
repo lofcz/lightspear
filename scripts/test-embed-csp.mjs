@@ -12,6 +12,7 @@
  *   7. `AbortSignal` cleanly cancels mounts (pre-aborted and in-flight) with zero DOM leaks.
  *   9. Host slots: `onCanvasOverlay` covers the canvas in both docks, `onCanvasFooter` content takes
  *      its height from the canvas without changing the exported view, both get `null` on destroy.
+ *  10. A finished slider drag (setNumericValueFast + commitUndoPoint) reaches `onChange` once.
  *   8. Runtime self-repair: a 200 text/html SPA-fallback response on attempt 1 is detected
  *      immediately (< 3s, never 18s hang), emits `retrying`, and recovers automatically on attempt 2.
  */
@@ -274,10 +275,13 @@ try {
     // 1c. Mount with onProgress, hideLoadingOverlay, and initialCommands containing a bad command
     const progressEvents = [];
     const slots = { overlay: null, footer: null, overlayCalls: [], footerCalls: [] };
+    const changes = [];
     const mounted = await embed.mountLightspearWorkbench(host, {
       assetBaseUrl: "/lightspear-assets",
       locale: "cs",
       hideLoadingOverlay: true,
+      changeDebounceMs: 50,
+      onChange: (snapshot) => changes.push(snapshot.xml),
       onCanvasOverlay: (el) => {
         slots.overlay = el;
         slots.overlayCalls.push(Boolean(el));
@@ -334,6 +338,18 @@ try {
       shot.dataUrl.startsWith("data:image/png;base64,") && shot.base64.length > 1000,
       "screenshot() failed under strict CSP",
     );
+
+    // 1e'. A finished slider drag reaches onChange; the drag itself does not
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    await pause(300);
+    const changesBeforeDrag = changes.length;
+    for (let i = 0; i < 10; i++) mounted.controller.setNumericValueFast("a", 1 + i * 0.1);
+    await pause(300);
+    assert(changes.length === changesBeforeDrag, "onChange fired while the slider was still being dragged");
+    mounted.controller.commitUndoPoint();
+    await pause(400);
+    assert(changes.length === changesBeforeDrag + 1, `onChange fired ${changes.length - changesBeforeDrag} times after the slider was released, expected 1`);
+    assert(/label="a"[\s\S]*?<value val="1\.9/.test(changes[changes.length - 1]), "the saved XML does not carry the released slider value");
 
     // 1f. Host slots follow the canvas; footer content takes its height from the canvas only
     const nextLayout = async () => {
