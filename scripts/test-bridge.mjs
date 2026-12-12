@@ -1050,6 +1050,72 @@ try {
       const archiveView = readView(archiveXml);
       check(archiveView && near(archiveView.scale, exp.scale) && archiveView.w === exp.w, "exported .ggb does not carry the authored view");
 
+      // A requested region is authored as given, not grown to the shape of the canvas it was requested on.
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(700);
+      const wide = await page.evaluate(() => window.__lightspear.view.setBounds({ xmin: -5, xmax: 5, ymin: -2, ymax: 2 }));
+      check(wide.ok, "view.setBounds failed");
+      s = await state();
+      exp = readView(s.exported);
+      live = readView(s.live);
+      const px = 1.01 / exp.scale;
+      check(
+        Math.abs(exp.xmin + 5) <= px && Math.abs(exp.xmax - 5) <= px && Math.abs(exp.ymin + 2) <= px && Math.abs(exp.ymax - 2) <= px,
+        "view.setBounds authored more than the requested region: " + JSON.stringify(exp),
+      );
+      check(Number.isInteger(exp.w) && Number.isInteger(exp.h), "authored size is not whole pixels: " + JSON.stringify(exp));
+      check(live.xmin <= -5 + 1e-6 && live.xmax >= 5 - 1e-6 && live.ymin <= -2 + 1e-6 && live.ymax >= 2 - 1e-6, "requested region is not on the canvas: " + JSON.stringify(live));
+      check(near(live.cx, 0, 1e-3) && near(live.cy, 0, 1e-3), "requested region is not centered: " + JSON.stringify(live));
+      check(near(wide.data.xmin, live.xmin, 1e-3) && near(wide.data.ymax, live.ymax, 1e-3), "view.setBounds did not return the live window: " + JSON.stringify({ data: wide.data, live }));
+      const requestedXml = s.exported;
+      const scaleOnWide = live.scale;
+      // On a tall canvas the same region fills the width; a canvas-shaped authored view would stay small.
+      await page.setViewportSize({ width: 900, height: 1000 });
+      await page.waitForTimeout(700);
+      s = await state();
+      live = readView(s.live);
+      check(s.exported === requestedXml, "a resize changed the requested region");
+      check(live.xmin <= -5 + 1e-6 && live.xmax >= 5 - 1e-6, "requested region left the tall canvas: " + JSON.stringify(live));
+      check(Math.abs(live.xmax - live.xmin - 10) <= 2 / live.scale, "requested region does not fill the tall canvas: " + JSON.stringify(live));
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(700);
+      s = await state();
+      check(near(readView(s.live).scale, scaleOnWide, 1e-6), "the view did not come back after the resize");
+
+      // includeObjects grows the requested region to hold points and circles; no helper objects stay behind.
+      const circle = await page.evaluate(() => window.__lightspear.objects.eval("k = Circle((0, 0), 4)"));
+      check(circle.ok, "objects.eval circle failed");
+      const cut = await page.evaluate(() => window.__lightspear.view.setBounds({ xmin: -5, xmax: 5, ymin: -2, ymax: 2 }));
+      check(cut.ok, "view.setBounds failed");
+      exp = readView((await state()).exported);
+      check(exp.ymin > -3 && exp.ymax < 3, "plain view.setBounds changed the requested region: " + JSON.stringify(exp));
+      const whole = await page.evaluate(() => window.__lightspear.view.setBounds({ xmin: -5, xmax: 5, ymin: -2, ymax: 2, includeObjects: true }));
+      check(whole.ok, "view.setBounds includeObjects failed");
+      exp = readView((await state()).exported);
+      check(exp.ymin <= -4 && exp.ymax >= 4 && exp.ymin > -6 && exp.ymax < 6, "includeObjects did not grow the region around the circle: " + JSON.stringify(exp));
+      check(Math.abs(exp.xmin + 5) <= 1.01 / exp.scale && Math.abs(exp.xmax - 5) <= 1.01 / exp.scale, "includeObjects changed the side that already held the circle: " + JSON.stringify(exp));
+      const fitted = await page.evaluate(() => window.__lightspear.view.fitObjects({ names: ["k"], padding: 0.1 }));
+      check(fitted.ok && fitted.data.fittedCount === 1, "view.fitObjects did not fit the circle: " + JSON.stringify(fitted));
+      exp = readView((await state()).exported);
+      check(
+        exp.xmin <= -4 && exp.xmax >= 4 && exp.ymin <= -4 && exp.ymax >= 4 && exp.xmax < 6 && exp.ymax < 6,
+        "view.fitObjects authored something else than the padded circle: " + JSON.stringify(exp),
+      );
+      const afterCircle = await page.evaluate(() => window.__lightspear.api.getAllObjectNames());
+      check(afterCircle.every((n) => !/^lsFit/.test(n)), "helper objects left in the construction: " + afterCircle.join(", "));
+      // Without points or circles the fit samples the functions across the visible x-range.
+      const onlyFunction = await page.evaluate(async () => {
+        const ctrl = window.__lightspear;
+        await ctrl.scene.clear();
+        await ctrl.view.setBounds({ xmin: -4, xmax: 4, ymin: -1, ymax: 1 });
+        const fn = await ctrl.objects.eval("f(x) = x^2");
+        const fit = await ctrl.view.fitObjects({ padding: 0.1 });
+        return { fnOk: fn.ok, fit, names: ctrl.api.getAllObjectNames() };
+      });
+      check(onlyFunction.fnOk && onlyFunction.fit.ok && onlyFunction.fit.data.fittedCount === 1, "view.fitObjects did not sample the function: " + JSON.stringify(onlyFunction.fit));
+      check(onlyFunction.fit.data.bounds.ymax >= 9 && onlyFunction.fit.data.bounds.ymin <= 0, "sampled function is not inside the fitted window: " + JSON.stringify(onlyFunction.fit.data.bounds));
+      check(onlyFunction.names.join() === "f", "helper objects left in the construction: " + onlyFunction.names.join(", "));
+
       suiteReport.push({ name, ok: true, ms: Date.now() - t0 });
     } catch (err) {
       suiteReport.push({ name, ok: false, ms: Date.now() - t0, error: err instanceof Error ? err.message : String(err) });

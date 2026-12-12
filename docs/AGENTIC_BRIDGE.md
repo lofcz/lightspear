@@ -116,9 +116,11 @@ For interactive slider drags, animations, or per-frame reads where XML serializa
 
 - Reads live canvas dimensions (`<size width="..." height="..."/>`) from the engine XML.
 - Expands whichever world axis is narrower symmetrically around the requested center so circles remain geometrically circular and angles remain visually true.
+- The requested region itself becomes the authored view (what `io.exportXml` saves); the symmetric expansion is only how the current canvas shows it. Another canvas shows the same region as large as it can.
+- Pass `includeObjects: true` to grow the region so every visible point and circle is inside it, with a small margin. Use it when the bounds were chosen without seeing the construction.
 - Pass `{ xmin, xmax, ymin, ymax, lockAspect: false }` to apply exact non-uniform axis bounds.
 - `view.zoom`, `view.fitObjects`, and `view.reset` always preserve 1:1 aspect ratio.
-- `view.fitObjects` fits around defined visible `point` objects first; if no points exist, it samples visible `function` objects across 21 x-values in the current x-range.
+- `view.fitObjects` fits around defined visible `point` and `circle` objects first; if there are none, it samples visible `function` objects across 21 x-values in the current x-range.
 
 ## Command Reference
 
@@ -227,7 +229,7 @@ Custom macro tools loaded from `.ggt` or `.ggb` archives use mode IDs starting a
 | Command | Mutates | Payload | Result `data` |
 | --- | --- | --- | --- |
 | `view.getBounds` | `false` | — | `{ xmin, xmax, ymin, ymax }` |
-| `view.setBounds` | `true` | `{ xmin, xmax, ymin, ymax, lockAspect?: boolean }` | Effective `{ xmin, xmax, ymin, ymax }` |
+| `view.setBounds` | `true` | `{ xmin, xmax, ymin, ymax, lockAspect?: boolean, includeObjects?: boolean }` | Effective `{ xmin, xmax, ymin, ymax }` |
 | `view.zoom` | `true` | `{ factor: number, centerX?: number, centerY?: number }` | `{ xmin, xmax, ymin, ymax }` |
 | `view.fitObjects` | `true` | `{ names?: string[], padding?: number }` | `{ bounds: LightspearViewBounds, fittedCount: number }` |
 | `view.setAxes` | `true` | `{ x?: boolean, y?: boolean }` | `{ x: boolean, y: boolean }` |

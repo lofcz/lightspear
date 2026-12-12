@@ -48,6 +48,12 @@ export interface EngineViewport {
   refit(): void;
   /** Records a deliberate change of the live viewport (pan, zoom, view command) as the authored view. */
   sync(): void;
+  /**
+   * Makes `rect` the authored view: the region to keep visible on any canvas. Unlike a pan or zoom,
+   * a requested region does not take the shape of the canvas it was requested on, so a narrower or
+   * wider canvas later shows it as large as it can.
+   */
+  authorRect(rect: ViewRect): void;
 }
 
 const VIEW_OPEN = "<euclidianView>";
@@ -152,6 +158,24 @@ export function fitFrameRect(frame: ViewFrame, width: number, height: number): V
   const halfW = width / 2 / scale;
   const halfH = height / 2 / scale;
   return { xmin: cx - halfW, xmax: cx + halfW, ymin: cy - halfH, ymax: cy + halfH };
+}
+
+/**
+ * Frame that shows `rect` with equal axes at the scale it has when fitted into a
+ * `canvasWidth`×`canvasHeight` canvas. The frame is a whole number of pixels (GeoGebra XML stores
+ * integer sizes) with the rect centered in it.
+ */
+export function rectFrame(rect: ViewRect, canvasWidth: number, canvasHeight: number): ViewFrame | null {
+  const worldW = rect.xmax - rect.xmin;
+  const worldH = rect.ymax - rect.ymin;
+  if (!(worldW > 0) || !(worldH > 0) || !(canvasWidth > 0) || !(canvasHeight > 0)) return null;
+  const scale = Math.min(canvasWidth / worldW, canvasHeight / worldH);
+  if (!Number.isFinite(scale) || scale <= 0) return null;
+  const width = Math.max(1, Math.ceil(worldW * scale - 1e-9));
+  const height = Math.max(1, Math.ceil(worldH * scale - 1e-9));
+  const cx = (rect.xmin + rect.xmax) / 2;
+  const cy = (rect.ymin + rect.ymax) / 2;
+  return { width, height, xZero: width / 2 - cx * scale, yZero: height / 2 + cy * scale, scale, yscale: scale };
 }
 
 function sameNumber(a: number, b: number): boolean {
@@ -288,6 +312,14 @@ export function createViewportTracker(api: GgbApi, isLayoutPending: () => boolea
     adoptView,
     refit,
     sync,
+    authorRect(rect: ViewRect) {
+      const now = live();
+      const frame = now ? rectFrame(rect, now.width, now.height) : null;
+      if (!frame) return;
+      authored = frame;
+      authoredWindow = readWindowTag(readLiveXml(api));
+      refit();
+    },
     markLayout,
     settleLateResize() {
       if (isLayoutPending() || !layout) return;

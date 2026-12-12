@@ -201,7 +201,7 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     type: "view.setBounds",
     domain: "view",
     description:
-      "Sets the visible 2D coordinate window [xmin, xmax] x [ymin, ymax], locking 1:1 equal aspect ratio by default unless lockAspect is false.",
+      "Sets the visible 2D coordinate window [xmin, xmax] x [ymin, ymax], locking 1:1 equal aspect ratio by default unless lockAspect is false. With includeObjects: true the window also grows to hold every visible point and circle.",
     mutates: true,
     payloadExample: { xmin: -10, xmax: 10, ymin: -6, ymax: 6 },
   },
@@ -217,7 +217,7 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     type: "view.fitObjects",
     domain: "view",
     description:
-      "Fits the viewport cleanly around visible points (or sampled functions when no points exist) with padding and 1:1 aspect ratio.",
+      "Fits the viewport cleanly around visible points and circles (or sampled functions when there are none) with padding and 1:1 aspect ratio.",
     mutates: true,
     payloadExample: { padding: 0.15 },
   },
@@ -985,6 +985,90 @@ function readXmlSafe(api: GgbApi): string | null {
   } catch {
     return null;
   }
+}
+
+interface ObjectExtents extends LightspearViewBounds {
+  /** Objects that contributed. */
+  count: number;
+}
+
+/**
+ * Label for a helper object that lives only inside one command. GeoGebra rejects labels that start
+ * with an underscore, so helpers use a plain prefix and step aside for an object of the same name.
+ */
+function freeHelperLabel(api: GgbApi, base: string): string {
+  let label = base;
+  for (let i = 1; api.exists(label) && i < 1000; i++) label = `${base}${i}`;
+  return label;
+}
+
+/**
+ * World box around defined points and circles: the objects whose whole extent the engine can tell
+ * without sampling. `includeHidden` is for an explicit list of names; otherwise hidden objects are
+ * skipped. Returns `null` when none of the names contributes.
+ */
+function collectObjectExtents(api: GgbApi, names: string[], includeHidden: boolean): ObjectExtents | null {
+  let xmin = Infinity;
+  let xmax = -Infinity;
+  let ymin = Infinity;
+  let ymax = -Infinity;
+  let count = 0;
+  const add = (x: number, y: number, rx = 0, ry = rx) => {
+    xmin = Math.min(xmin, x - rx);
+    xmax = Math.max(xmax, x + rx);
+    ymin = Math.min(ymin, y - ry);
+    ymax = Math.max(ymax, y + ry);
+  };
+  const tmpCenter = freeHelperLabel(api, "lsFitCenter");
+  const tmpRadius = freeHelperLabel(api, "lsFitRadius");
+  try {
+    for (const name of names) {
+      if (!api.exists(name) || !api.isDefined(name)) continue;
+      if (!includeHidden && !api.getVisible(name)) continue;
+      const objType = api.getObjectType(name);
+      if (objType === "point") {
+        const x = api.getXcoord(name);
+        const y = api.getYcoord(name);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          add(x, y);
+          count++;
+        }
+      } else if (objType === "circle") {
+        const center = evalSingleCommand(api, `${tmpCenter} = Center(${name})`);
+        const radius = evalSingleCommand(api, `${tmpRadius} = Radius(${name})`);
+        if (center.ok && radius.ok && api.exists(tmpCenter) && api.exists(tmpRadius)) {
+          const x = api.getXcoord(tmpCenter);
+          const y = api.getYcoord(tmpCenter);
+          const r = api.getValue(tmpRadius);
+          if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(r) && r >= 0 && r < 1e6) {
+            add(x, y, r);
+            count++;
+          }
+        }
+        if (api.exists(tmpRadius)) api.deleteObject(tmpRadius);
+        if (api.exists(tmpCenter)) api.deleteObject(tmpCenter);
+      }
+    }
+  } finally {
+    if (api.exists(tmpRadius)) api.deleteObject(tmpRadius);
+    if (api.exists(tmpCenter)) api.deleteObject(tmpCenter);
+  }
+  return count > 0 ? { xmin, xmax, ymin, ymax, count } : null;
+}
+
+/** `extents` with a margin of `padding` × span on every side (at least 0.5 units). */
+function paddedExtents(extents: LightspearViewBounds, padding: number): LightspearViewBounds | null {
+  const spanX = extents.xmax - extents.xmin;
+  const spanY = extents.ymax - extents.ymin;
+  if (!Number.isFinite(spanX) || !Number.isFinite(spanY)) return null;
+  const padX = Math.max(spanX * padding, 0.5);
+  const padY = Math.max(spanY * padding, 0.5);
+  return {
+    xmin: extents.xmin - padX,
+    xmax: extents.xmax + padX,
+    ymin: extents.ymin - padY,
+    ymax: extents.ymax + padY,
+  };
 }
 
 function evalSingleCommand(api: GgbApi, cmd: string): { ok: boolean; labels: string[] } {
@@ -2800,10 +2884,26 @@ export function createAgenticBridge(
         const lockAspect = payload.lockAspect !== false;
         let nextBounds: LightspearViewBounds = { xmin, xmax, ymin, ymax };
         if (lockAspect) {
+          // The requested region (grown to hold the drawn objects when asked) is authored as given;
+          // the canvas shows it centered with equal axes.
+          if (payload.includeObjects === true) {
+            const extents = collectObjectExtents(api, api.getAllObjectNames() ?? [], false);
+            const objectBounds = extents ? paddedExtents(extents, 0.1) : null;
+            if (objectBounds) {
+              nextBounds = {
+                xmin: Math.min(nextBounds.xmin, objectBounds.xmin),
+                xmax: Math.max(nextBounds.xmax, objectBounds.xmax),
+                ymin: Math.min(nextBounds.ymin, objectBounds.ymin),
+                ymax: Math.max(nextBounds.ymax, objectBounds.ymax),
+              };
+            }
+          }
           const { canvasSize } = readEuclidianViewState(api);
+          viewport.authorRect(nextBounds);
           nextBounds = enforceEqualAspect(nextBounds, canvasSize.width, canvasSize.height);
+        } else {
+          api.setCoordSystem(nextBounds.xmin, nextBounds.xmax, nextBounds.ymin, nextBounds.ymax);
         }
-        api.setCoordSystem(nextBounds.xmin, nextBounds.xmax, nextBounds.ymin, nextBounds.ymax);
         return {
           ok: true,
           commandId: cmd.id,
@@ -2863,25 +2963,11 @@ export function createAgenticBridge(
         const { bounds: currentBounds, canvasSize } = readEuclidianViewState(api);
         const allNames = explicitNames ?? (api.getAllObjectNames() ?? []);
 
-        const xs: number[] = [];
-        const ys: number[] = [];
-        let fittedCount = 0;
-
-        // Pass 1: collect coordinates from defined points
-        for (const name of allNames) {
-          if (!api.exists(name) || !api.isDefined(name)) continue;
-          if (!explicitNames && !api.getVisible(name)) continue;
-          const objType = api.getObjectType(name);
-          if (objType === "point") {
-            const x = api.getXcoord(name);
-            const y = api.getYcoord(name);
-            if (Number.isFinite(x) && Number.isFinite(y)) {
-              xs.push(x);
-              ys.push(y);
-              fittedCount++;
-            }
-          }
-        }
+        // Pass 1: defined points and circles
+        const extents = collectObjectExtents(api, allNames, explicitNames !== undefined);
+        const xs: number[] = extents ? [extents.xmin, extents.xmax] : [];
+        const ys: number[] = extents ? [extents.ymin, extents.ymax] : [];
+        let fittedCount = extents?.count ?? 0;
 
         // Pass 2: if no points found, sample functions across the current x-range
         if (xs.length === 0) {
@@ -2897,8 +2983,8 @@ export function createAgenticBridge(
             const sampleMin = Number.isFinite(span) && span > 1e-3 && span < 1e4 ? currentBounds.xmin : -10;
             const sampleMax = Number.isFinite(span) && span > 1e-3 && span < 1e4 ? currentBounds.xmax : 10;
             const sampleCount = 21;
-            const tmpX = "__ls_fit_x";
-            const tmpY = "__ls_fit_y";
+            const tmpX = freeHelperLabel(api, "lsFitX");
+            const tmpY = freeHelperLabel(api, "lsFitY");
 
             try {
               const xRes = evalSingleCommand(api, `${tmpX} = ${sampleMin}`);
@@ -2966,13 +3052,9 @@ export function createAgenticBridge(
           ymin: cy - spanY / 2 - padY,
           ymax: cy + spanY / 2 + padY,
         };
+        // The padded box around the objects is authored as it is, not grown to this canvas's shape.
+        viewport.authorRect(rawBounds);
         const fittedBounds = enforceEqualAspect(rawBounds, canvasSize.width, canvasSize.height);
-        api.setCoordSystem(
-          fittedBounds.xmin,
-          fittedBounds.xmax,
-          fittedBounds.ymin,
-          fittedBounds.ymax,
-        );
         return {
           ok: true,
           commandId: cmd.id,
@@ -3013,7 +3095,7 @@ export function createAgenticBridge(
       case "view.reset": {
         const { canvasSize } = readEuclidianViewState(api);
         const resetBounds = enforceEqualAspect(DEFAULT_BOUNDS, canvasSize.width, canvasSize.height);
-        api.setCoordSystem(resetBounds.xmin, resetBounds.xmax, resetBounds.ymin, resetBounds.ymax);
+        viewport.authorRect(DEFAULT_BOUNDS);
         return {
           ok: true,
           commandId: cmd.id,

@@ -97,7 +97,7 @@ GeoGebra XML stores the graphics view as pixel offsets of a canvas of one size. 
 
 - Loaded XML or `.ggb` (`initialXml`, `io.importXml`, `io.importGgb`, undo/redo) sets the authored view, and Lightspear fits its whole region, centered, into the canvas it is shown on (a phone, a projector, a sidebar).
 - Window, container and fullscreen resizes only move the live viewport. They never change `controller.getXml()`, `io.exportXml`, `io.exportGgb` or the workbench's `onChange` snapshot, so a saved graph does not change because someone resized it.
-- A pan or zoom by the user and the `view.*` commands set a new authored view. The bridge emits `viewChanged` for live view moves; the workbench `onChange` fires only when the exported XML actually differs.
+- A pan or zoom by the user sets the authored view to what the canvas shows. `view.setBounds`, `view.fitObjects` and `view.reset` author exactly the region they were given, not that region grown to the shape of the current canvas, so a narrower or wider canvas later shows it as large as it can. The bridge emits `viewChanged` for live view moves; the workbench `onChange` fires only when the exported XML actually differs.
 - `controller.api.getXML()` still returns the live, canvas-dependent XML.
 
 ### Workbench layout on narrow screens

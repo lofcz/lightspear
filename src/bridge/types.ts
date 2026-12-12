@@ -104,6 +104,11 @@ export interface LightspearViewBounds {
 
 export interface LightspearSetBoundsParams extends LightspearViewBounds {
   lockAspect?: boolean;
+  /**
+   * Grow the window so every visible point and circle is inside it (with a small margin). For a
+   * view chosen without seeing the construction, e.g. by a generator. Ignored with `lockAspect: false`.
+   */
+  includeObjects?: boolean;
 }
 
 export interface LightspearViewZoomParams {
