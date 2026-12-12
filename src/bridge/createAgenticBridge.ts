@@ -17,6 +17,7 @@ import {
 } from "../cas/cortexCas";
 import type {
   LightspearAgentCommand,
+  LightspearAngleStyle,
   LightspearAxesVisible,
   LightspearBatchOptions,
   LightspearBridgeEvent,
@@ -53,8 +54,14 @@ import {
   parseMacrosXml,
   parseSliderXml,
   parseXmlDocument,
+  patchAngleStyleElementXml,
   patchSliderElementXml,
+  readAngleStyleXml,
 } from "./xmlUtils";
+
+/** GeoGebra label modes (GeoElementND.LABEL_NAME / LABEL_CAPTION). */
+const LABEL_MODE_NAME = 0;
+const LABEL_MODE_CAPTION = 3;
 
 export { getComputeEngine };
 
@@ -121,7 +128,8 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
   {
     type: "objects.update",
     domain: "objects",
-    description: "Updates an existing object's coordinates, numeric value, color, visibility, or styling.",
+    description:
+      "Updates an existing object's coordinates, numeric value, color, visibility, styling, caption (shown as its label) or angle interval (angleStyle: notReflex 0–180° is the default for new angles, anticlockwise 0–360°, reflex 180–360°).",
     mutates: true,
     payloadExample: { name: "A", patch: { coords: [2, 3], color: "#2563eb" } },
   },
@@ -931,9 +939,60 @@ function inspectObject(
   };
 }
 
+const ANGLE_STYLE_XML: Record<LightspearAngleStyle, number> = {
+  anticlockwise: 0,
+  notReflex: 1,
+  reflex: 2,
+};
+
+/** Sets the interval of an angle, keeping its colour, thickness, caption and other styles. */
+function setAngleStyle(api: GgbApi, label: string, value: number): boolean {
+  try {
+    const next = patchAngleStyleElementXml(api.getXML(label) || "", value);
+    if (!next) return false;
+    api.evalXML(next);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * GeoGebra's Classic default measures an angle counterclockwise from 0 to 360°, so Angle(B, C, A) of a
+ * right angle reads 270° and flips to the reflex side once a point crosses an arm. School geometry
+ * (and GeoGebra's own Geometry app) means the angle between the arms, so new dependent angles
+ * measure 0–180° unless a caller picks another interval through `objects.update` `angleStyle`.
+ */
+function applyDefaultAngleStyle(api: GgbApi, labels: readonly string[]): void {
+  for (const label of labels) {
+    try {
+      if (!api.exists(label) || api.getObjectType(label) !== "angle" || api.isIndependent(label)) continue;
+      const current = readAngleStyleXml(api.getXML(label) || "");
+      if (current !== null && current !== ANGLE_STYLE_XML.anticlockwise) continue;
+      setAngleStyle(api, label, ANGLE_STYLE_XML.notReflex);
+    } catch {
+      // Keep GeoGebra's own style for anything unexpected.
+    }
+  }
+}
+
+/** `Name(…)` / `Name[…]` without an assignment, the shape of GeoGebra's scripting commands. */
+const COMMAND_CALL_RE = /^[A-Za-z][A-Za-z0-9]*\s*[[(]/;
+
+function readXmlSafe(api: GgbApi): string | null {
+  try {
+    return api.getXML();
+  } catch {
+    return null;
+  }
+}
+
 function evalSingleCommand(api: GgbApi, cmd: string): { ok: boolean; labels: string[] } {
   const trimmed = cmd.trim();
   if (!trimmed) return { ok: false, labels: [] };
+  // Scripting commands (SetCaption, SetColor, SetCoords, Delete, …) return no labels even when they
+  // work, so their effect is read from the construction instead of running them a second time.
+  const beforeXml = COMMAND_CALL_RE.test(trimmed) ? readXmlSafe(api) : null;
   let labelResult: string | null | undefined;
   try {
     labelResult =
@@ -944,24 +1003,36 @@ function evalSingleCommand(api: GgbApi, cmd: string): { ok: boolean; labels: str
     return { ok: false, labels: [] };
   }
 
-  if (labelResult === null || labelResult === undefined) {
-    // Some commands (e.g. SetCoords / Delete) return null labels even when evalCommand succeeds
-    try {
-      const boolResult =
-        typeof api.evalCommandNoException === "function"
-          ? api.evalCommandNoException(trimmed)
-          : api.evalCommand(trimmed);
-      return { ok: Boolean(boolResult), labels: [] };
-    } catch {
-      return { ok: false, labels: [] };
-    }
+  if (labelResult === null || labelResult === undefined || labelResult === "") {
+    const afterXml = beforeXml === null ? null : readXmlSafe(api);
+    return { ok: beforeXml !== null && afterXml !== null && afterXml !== beforeXml, labels: [] };
   }
 
   const labels = labelResult
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+  applyDefaultAngleStyle(api, labels);
   return { ok: true, labels };
+}
+
+/** GeoGebra's equation variables: `y = 2x` is a line, not an object named y. */
+const EQUATION_VARIABLES = new Set(["x", "y", "z"]);
+
+function normalizeLabelSubscript(label: string): string {
+  return label.replace(/_\{([^}]*)\}/g, "_$1");
+}
+
+/**
+ * GeoGebra silently renames an assignment whose name is one of its functions or constants
+ * (`gamma`, `beta`, `deg`, …), so every later reference to that name misses. Returns the
+ * requested name when the engine did not keep it.
+ */
+function droppedAssignmentName(expr: string, labels: readonly string[]): string | null {
+  const lhs = extractLhsLabel(expr);
+  if (!lhs || EQUATION_VARIABLES.has(lhs) || labels.length === 0) return null;
+  const wanted = normalizeLabelSubscript(lhs);
+  return labels.some((label) => normalizeLabelSubscript(label) === wanted) ? null : lhs;
 }
 
 export function createAgenticBridge(
@@ -1396,6 +1467,7 @@ export function createAgenticBridge(
     const afterNames = api.getAllObjectNames() ?? [];
     const addedLabels = afterNames.filter((n) => !beforeNames.has(n));
     if (addedLabels.length > 0) {
+      applyDefaultAngleStyle(api, addedLabels);
       return { ok: true, labels: addedLabels };
     }
     if (afterXml === beforeXml) {
@@ -1705,6 +1777,10 @@ export function createAgenticBridge(
   // Native GeoGebra listeners -> bridge events
   const onAdd = (name: string) => {
     if (suppressNativeEvents || destroyed) return;
+    // Angles drawn with the Angle tool get the same 0–180° default as command-created ones.
+    queueMicrotask(() => {
+      if (!destroyed) applyDefaultAngleStyle(api, [name]);
+    });
     sliderMetaCache.delete(name);
     sceneVersion++;
     emit({ type: "objectAdded", sceneVersion, objectName: name });
@@ -2043,6 +2119,15 @@ export function createAgenticBridge(
               "command",
             );
           }
+          const dropped = droppedAssignmentName(item, evalRes.labels);
+          if (dropped) {
+            return makeError(
+              cmd,
+              "RESERVED_NAME",
+              `'${dropped}' is a GeoGebra function or constant name, so the object would be renamed; choose another name`,
+              "command",
+            );
+          }
           for (const lbl of evalRes.labels) {
             casResultMap.delete(lbl);
           }
@@ -2133,6 +2218,7 @@ export function createAgenticBridge(
         }
 
         sliderMetaCache.clear();
+        applyDefaultAngleStyle(api, addedLabels);
         const lhsLabel = extractLhsLabel(latex);
         let resultLabels = [...addedLabels];
 
@@ -2207,6 +2293,7 @@ export function createAgenticBridge(
         sliderMetaCache.clear();
         const afterNames = api.getAllObjectNames() ?? [];
         const addedLabels = afterNames.filter((n) => !beforeNames.has(n));
+        applyDefaultAngleStyle(api, addedLabels);
         const objects = inspectObjectsFast(addedLabels);
         return {
           ok: true,
@@ -2266,6 +2353,24 @@ export function createAgenticBridge(
         }
         if (typeof patch.caption === "string") {
           api.setCaption(name, patch.caption);
+          // Like GeoGebra's SetCaption: the label shows the caption (or the name again once cleared);
+          // whether the label is visible stays the caller's choice.
+          api.setLabelStyle(name, patch.caption.trim() ? LABEL_MODE_CAPTION : LABEL_MODE_NAME);
+        }
+        if (patch.angleStyle !== undefined) {
+          const value = ANGLE_STYLE_XML[patch.angleStyle];
+          if (value === undefined) {
+            return makeError(
+              cmd,
+              "INVALID_PAYLOAD",
+              "patch.angleStyle must be 'notReflex' | 'anticlockwise' | 'reflex'",
+              "patch.angleStyle",
+            );
+          }
+          if (api.getObjectType(name) !== "angle" || api.isIndependent(name)) {
+            return makeError(cmd, "INVALID_TARGET", `Object '${name}' is not a dependent angle`, "patch.angleStyle");
+          }
+          setAngleStyle(api, name, value);
         }
         if (typeof patch.fixed === "boolean") {
           api.setFixed(name, patch.fixed, !patch.fixed);
@@ -2503,6 +2608,14 @@ export function createAgenticBridge(
         const createRes = evalSingleCommand(api, `${name} = Slider(${min}, ${max}, ${ggbStep})`);
         if (!createRes.ok) {
           return makeError(cmd, "SLIDER_CREATE_FAILED", `Failed to create slider '${name}'`);
+        }
+        if (!createRes.labels.includes(name) || !api.exists(name)) {
+          return makeError(
+            cmd,
+            "RESERVED_NAME",
+            `'${name}' is a GeoGebra function or constant name, so the slider would get another name; choose another name`,
+            "name",
+          );
         }
         if (hasExplicitStep) {
           explicitSliderSteps.set(name, payload.step as number);

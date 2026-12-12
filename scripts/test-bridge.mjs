@@ -1056,6 +1056,72 @@ try {
     }
   }
 
+  // Angles, captions and GeoGebra-reserved names
+  {
+    const t0 = Date.now();
+    const name = "objects: 0–180° angles by default, scripting commands, captions shown, reserved names rejected";
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const detail = await page.evaluate(async () => {
+        const ctrl = window.__lightspear;
+        const api = ctrl.api;
+        const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+        const near = (a, b) => Math.abs(a - b) < 1e-6;
+        const style = (label) => (/<angleStyle val="(\d+)"/.exec(api.getXML(label)) || [])[1] ?? null;
+        await ctrl.scene.clear();
+        for (const c of ["A=(-4,0)", "B=(4,0)", "C=(0,4)"]) {
+          const r = await ctrl.objects.eval(c);
+          check(r.ok, "setup failed: " + c);
+        }
+        const g1 = await ctrl.objects.eval("γ = Angle(B, C, A)");
+        const g2 = await ctrl.objects.eval("δ = Angle(A, C, B)");
+        check(g1.ok && g2.ok, "Angle commands failed");
+        check(near(api.getValue("γ"), Math.PI / 2) && near(api.getValue("δ"), Math.PI / 2), `Thales angles are not 90°: ${api.getValue("γ")}, ${api.getValue("δ")}`);
+        check(style("γ") === "1" && style("δ") === "1", "new angles are not notReflex");
+        await ctrl.objects.update("C", { coords: [0, -4] });
+        check(near(api.getValue("γ"), Math.PI / 2) && near(api.getValue("δ"), Math.PI / 2), "angle flipped after dragging C across AB");
+
+        const colored = await ctrl.objects.update("γ", { color: "#dc2626", caption: "úhel při C" });
+        check(colored.ok, "objects.update color/caption failed");
+        const reflexOptIn = await ctrl.objects.update("γ", { angleStyle: "anticlockwise" });
+        check(reflexOptIn.ok, "angleStyle opt-in failed: " + JSON.stringify(reflexOptIn.errors));
+        check(style("γ") === "0", "angleStyle opt-in not applied");
+        check(api.getCaption("γ") === "úhel při C" && api.getColor("γ").toUpperCase() === "#DC2626", "angleStyle change reset caption or colour");
+        check(api.getLabelStyle("γ") === 3, "caption from objects.update is not shown as the label");
+
+        const measured = await ctrl.geometry.measure({ kind: "angle", targets: ["B", "C", "A"], keepObject: false });
+        check(measured.ok && near(measured.data.value, Math.PI / 2), "geometry.measure angle is not 90°: " + JSON.stringify(measured.data));
+
+        api.evalCommand("ε = Angle(A, C, B)");
+        await new Promise((r) => setTimeout(r, 30));
+        check(style("ε") === "1", "angle created outside commands (tool path) is not notReflex");
+
+        const cap = await ctrl.objects.eval('SetCaption(A, "Střed")');
+        check(cap.ok, "SetCaption reported as failure: " + JSON.stringify(cap.errors));
+        check(api.getCaption("A") === "Střed" && api.getLabelStyle("A") === 3, "SetCaption was rolled back or not shown");
+        await ctrl.objects.eval("D=(1,1)");
+        const del = await ctrl.objects.eval("Delete(D)");
+        check(del.ok && !api.exists("D"), "Delete scripting command failed");
+
+        const before = api.getObjectNumber();
+        const deg = await ctrl.sliders.create({ name: "deg", min: 0, max: 180, value: 30 });
+        check(!deg.ok && deg.errors?.[0]?.code === "RESERVED_NAME", "reserved slider name accepted: " + JSON.stringify(deg));
+        check(api.getObjectNumber() === before, "rejected slider left an object behind");
+        const gamma = await ctrl.objects.eval("gamma = Angle(A, C, B)");
+        check(!gamma.ok && gamma.errors?.[0]?.code === "RESERVED_NAME", "reserved object name accepted");
+        check(api.getObjectNumber() === before, "rejected assignment left an object behind");
+        const line = await ctrl.objects.eval("y = 2x + 1");
+        check(line.ok, "equation y = 2x + 1 rejected");
+        const sub = await ctrl.objects.eval("P_1 = (2, 2)");
+        check(sub.ok, "subscripted name rejected: " + JSON.stringify(sub.errors));
+        return { gamma: api.getValue("δ"), labels: api.getAllObjectNames() };
+      });
+      suiteReport.push({ name, ok: true, ms: Date.now() - t0, detail });
+    } catch (err) {
+      suiteReport.push({ name, ok: false, ms: Date.now() - t0, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   for (const r of suiteReport) {
     if (r.ok) {
       console.log(`  PASS  ${r.name} (${r.ms}ms)`);

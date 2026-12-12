@@ -306,6 +306,35 @@ export function patchSliderElementXml(
   return new XMLSerializer().serializeToString(elementEl);
 }
 
+/** `<angleStyle val>` of a GeoGebra `<element type="angle">` XML, or `null` when absent. */
+export function readAngleStyleXml(elementXml: string): number | null {
+  const doc = parseXmlDocument(elementXml);
+  if (!doc) return null;
+  const el = doc.getElementsByTagName("angleStyle")[0];
+  const raw = el?.getAttribute("val");
+  if (raw === null || raw === undefined || raw.trim() === "") return null;
+  const value = Number(raw);
+  return Number.isInteger(value) ? value : null;
+}
+
+/**
+ * Sets `<angleStyle val>` on a GeoGebra `<element>` XML, keeping every other style tag, so the
+ * result can go through `api.evalXML` without resetting colour, thickness or caption.
+ */
+export function patchAngleStyleElementXml(rawXml: string, value: number): string | null {
+  const doc = parseXmlDocument(rawXml);
+  if (!doc || typeof XMLSerializer === "undefined") return null;
+  const elementEl = doc.getElementsByTagName("element")[0];
+  if (!elementEl || elementEl.getAttribute("type") !== "angle") return null;
+  let styleEl = elementEl.getElementsByTagName("angleStyle")[0];
+  if (!styleEl) {
+    styleEl = doc.createElementNS(elementEl.namespaceURI, "angleStyle");
+    elementEl.appendChild(styleEl);
+  }
+  styleEl.setAttribute("val", String(value));
+  return new XMLSerializer().serializeToString(elementEl);
+}
+
 function lookupMacroIcon(
   iconFile: string | undefined,
   iconMap?: Map<string, string>,

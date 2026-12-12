@@ -92,6 +92,9 @@ export interface GgbApi {
   setVisible(objName: string, visible: boolean): void;
   setLabelVisible(objName: string, visible: boolean): void;
   setCaption(objName: string, caption: string): void;
+  /** 0 name, 1 name + value, 2 value, 3 caption, 9 caption + value. */
+  setLabelStyle(objName: string, style: number): void;
+  getLabelStyle(objName: string): number;
   setLineThickness(objName: string, thickness: number): void;
   setLineStyle(objName: string, style: number): void;
   setPointSize(objName: string, size: number): void;

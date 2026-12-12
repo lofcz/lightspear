@@ -406,11 +406,19 @@ export interface LightspearObjectPatch {
   pointSize?: number;
   visible?: boolean;
   labelVisible?: boolean;
+  /** Text the label shows instead of the name (an empty string shows the name again); `labelVisible` decides whether the label is drawn. */
   caption?: string;
   fixed?: boolean;
   animating?: boolean;
   animationSpeed?: number;
+  /**
+   * Interval of a dependent angle. New angles measure the non-reflex angle between the arms
+   * (0–180°, `"notReflex"`); `"anticlockwise"` measures counterclockwise 0–360°, `"reflex"` 180–360°.
+   */
+  angleStyle?: LightspearAngleStyle;
 }
+
+export type LightspearAngleStyle = "notReflex" | "anticlockwise" | "reflex";
 
 export interface LightspearController {
   readonly api: GgbApi;
