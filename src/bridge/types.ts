@@ -14,6 +14,7 @@ export type LightspearCommandType =
   | "objects.rename"
   | "geometry.construct"
   | "geometry.measure"
+  | "geometry.stabilize"
   | "sliders.create"
   | "sliders.update"
   | "sliders.animate"
@@ -100,6 +101,22 @@ export interface LightspearViewBounds {
   xmax: number;
   ymin: number;
   ymax: number;
+}
+
+export interface LightspearGeometryStabilizeParams {
+  /** Fix points whose drag would break an incidence that holds now. Default `true`. */
+  lock?: boolean;
+  /** Move a point on a path off another point it sits on. Default `true`. */
+  separate?: boolean;
+}
+
+export interface LightspearGeometryStabilizeResult {
+  /** Movable points whose drag was tried. */
+  checked: string[];
+  /** Points fixed in place. */
+  fixed: string[];
+  /** Points moved along their path. */
+  moved: string[];
 }
 
 export interface LightspearSetBoundsParams extends LightspearViewBounds {
@@ -495,6 +512,10 @@ export interface LightspearController {
       params: LightspearGeometryMeasureParams,
       meta?: LightspearCommandMeta,
     ): Promise<LightspearCommandResult<LightspearGeometryMeasureResult>>;
+    stabilize(
+      params?: LightspearGeometryStabilizeParams,
+      meta?: LightspearCommandMeta,
+    ): Promise<LightspearCommandResult<LightspearGeometryStabilizeResult>>;
   };
   sliders: {
     create(

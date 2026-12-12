@@ -49,6 +49,8 @@ export type {
   LightspearGeometryMeasureKind,
   LightspearGeometryMeasureParams,
   LightspearGeometryMeasureResult,
+  LightspearGeometryStabilizeParams,
+  LightspearGeometryStabilizeResult,
   LightspearManifest,
   LightspearObjectListFilter,
   LightspearObjectPatch,

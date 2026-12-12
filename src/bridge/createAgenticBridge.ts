@@ -164,6 +164,14 @@ const COMMAND_DOCS: LightspearCommandDescriptor[] = [
     payloadExample: { kind: "distance", targets: ["A", "B"], keepObject: false },
   },
   {
+    type: "geometry.stabilize",
+    domain: "geometry",
+    description:
+      "Makes the construction hold under dragging: a point on a path that sits on another point is moved along its path, and a movable point whose drag would pull objects apart that touch now (a point off its line or circle, two coinciding points apart) is fixed in place. Properly dependent constructions stay fully draggable.",
+    mutates: true,
+    payloadExample: {},
+  },
+  {
     type: "sliders.create",
     domain: "sliders",
     description: "Creates a numeric slider with explicit min, max, step, and initial value.",
@@ -985,6 +993,143 @@ function readXmlSafe(api: GgbApi): string | null {
   } catch {
     return null;
   }
+}
+
+/** Curves a point can lie on in a way the engine can measure as a distance. */
+const STABILIZE_CURVE_TYPES = new Set(["line", "segment", "ray", "circle"]);
+const STABILIZE_MAX_OBJECTS = 40;
+
+interface StabilizeReport {
+  /** Movable points whose drag was tried. */
+  checked: string[];
+  /** Points fixed in place because dragging them broke something that holds now. */
+  fixed: string[];
+  /** Points on a path that sat on another point and were moved along their path. */
+  moved: string[];
+}
+
+/**
+ * Makes a construction hold when its points are dragged.
+ *
+ * A construction can look right and still be loose: a free centre S with points A, B that only sit
+ * on its circle because of the numbers they were given. Dragging S then pulls the circle away from
+ * them. The engine can tell: every point that lies on a line, segment, ray or circle, and every pair
+ * of points that coincide, is an incidence that holds now. Each movable point is nudged in two
+ * directions; if an incidence stops holding, that point is not safe to drag and is fixed in place.
+ * Incidences kept by the construction itself (a midpoint on its segment) survive the nudge, so
+ * properly built figures stay fully draggable.
+ *
+ * Before that, a point on a path that sits exactly on another point (GeoGebra puts `Point(circle)`
+ * on the circle's first point, often a vertex) is moved along its path to where it is clear.
+ */
+function stabilizeDraggablePoints(api: GgbApi, opts: { lock: boolean; separate: boolean }): StabilizeReport {
+  const report: StabilizeReport = { checked: [], fixed: [], moved: [] };
+  if (typeof api.isMoveable !== "function" || typeof api.getListValue !== "function") return report;
+  const points: string[] = [];
+  const curves: string[] = [];
+  for (const name of api.getAllObjectNames() ?? []) {
+    if (!api.exists(name) || !api.isDefined(name) || !api.getVisible(name)) continue;
+    const type = api.getObjectType(name);
+    if (type === "point") {
+      if (Number.isFinite(api.getXcoord(name)) && Number.isFinite(api.getYcoord(name))) points.push(name);
+    } else if (STABILIZE_CURVE_TYPES.has(type)) {
+      curves.push(name);
+    }
+  }
+  if (points.length < 2 || points.length > STABILIZE_MAX_OBJECTS || curves.length > STABILIZE_MAX_OBJECTS) return report;
+
+  const at = (name: string) => ({ x: api.getXcoord(name), y: api.getYcoord(name) });
+  const gap = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+  const all = points.map(at);
+  const span = Math.max(
+    1,
+    Math.max(...all.map((p) => p.x)) - Math.min(...all.map((p) => p.x)),
+    Math.max(...all.map((p) => p.y)) - Math.min(...all.map((p) => p.y)),
+  );
+  const near = 1e-7 * span;
+  const far = 1e-4 * span;
+  const movable = points.filter((name) => api.isMoveable!(name));
+  if (movable.length === 0) return report;
+
+  if (opts.separate) {
+    for (const name of movable) {
+      if (api.isIndependent(name)) continue;
+      const here = at(name);
+      const others = points.filter((other) => other !== name);
+      const clearance = () => {
+        const now = at(name);
+        return Number.isFinite(now.x) && Number.isFinite(now.y) ? Math.min(...others.map((other) => gap(at(other), now))) : -1;
+      };
+      if (clearance() > near) continue;
+      let best: { x: number; y: number; clear: number } | null = null;
+      for (const radius of [span * 0.5, span * 0.25]) {
+        // Upwards first, then alternately to both sides, so a tie goes to the upper position.
+        for (let i = 0; i < 12; i++) {
+          const angle = Math.PI / 2 + (i % 2 === 1 ? -1 : 1) * Math.ceil(i / 2) * (Math.PI / 6);
+          api.setCoords(name, here.x + radius * Math.cos(angle), here.y + radius * Math.sin(angle));
+          const clear = clearance();
+          if (clear > near && (!best || clear > best.clear * 1.02)) best = { ...at(name), clear };
+        }
+      }
+      if (best) {
+        api.setCoords(name, best.x, best.y);
+        report.moved.push(name);
+      } else {
+        api.setCoords(name, here.x, here.y);
+      }
+    }
+  }
+
+  if (!opts.lock) return report;
+
+  const relations: { a: string; b: string; points: boolean }[] = [];
+  for (const point of points) for (const curve of curves) relations.push({ a: point, b: curve, points: false });
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) relations.push({ a: points[i]!, b: points[j]!, points: true });
+  }
+  if (relations.length === 0) return report;
+  const probe = freeHelperLabel(api, "lsStabilize");
+  try {
+    api.evalCommandGetLabels(`${probe} = {${relations.map((r) => `Distance(${r.a}, ${r.b})`).join(", ")}}`);
+    if (!api.exists(probe)) return report;
+    const value = (index: number) => api.getListValue!(probe, index + 1);
+    const holding: number[] = [];
+    for (let i = 0; i < relations.length; i++) {
+      const v = value(i);
+      if (Number.isFinite(v) && v <= near) holding.push(i);
+    }
+    if (holding.length === 0) return report;
+    const step = Math.max(0.05, span * 0.07);
+    const unsafe: string[] = [];
+    for (const name of movable) {
+      if (!api.isMoveable!(name)) continue;
+      const onPath = !api.isIndependent(name);
+      // Where a point on a path sits along it is free: what it happens to touch there is not a rule.
+      const watched = holding.filter((i) => !(onPath && (relations[i]!.a === name || relations[i]!.b === name)));
+      const here = at(name);
+      let broken = false;
+      for (const [dx, dy] of [
+        [step, step * 0.618],
+        [-step * 0.618, step],
+      ] as const) {
+        api.setCoords(name, here.x + dx, here.y + dy);
+        if (watched.some((i) => !(value(i) <= far))) {
+          broken = true;
+          break;
+        }
+      }
+      api.setCoords(name, here.x, here.y);
+      report.checked.push(name);
+      if (broken) unsafe.push(name);
+    }
+    for (const name of unsafe) {
+      api.setFixed(name, true, false);
+      report.fixed.push(name);
+    }
+  } finally {
+    if (api.exists(probe)) api.deleteObject(probe);
+  }
+  return report;
 }
 
 interface ObjectExtents extends LightspearViewBounds {
@@ -2690,6 +2835,28 @@ export function createAgenticBridge(
         };
       }
 
+      case "geometry.stabilize": {
+        const prevSuppress = suppressNativeEvents;
+        suppressNativeEvents = true;
+        let report: StabilizeReport;
+        try {
+          report = stabilizeDraggablePoints(api, {
+            lock: payload.lock !== false,
+            separate: payload.separate !== false,
+          });
+        } finally {
+          suppressNativeEvents = prevSuppress;
+        }
+        return {
+          ok: true,
+          commandId: cmd.id,
+          type: cmd.type,
+          changed: report.fixed.length > 0 || report.moved.length > 0,
+          sceneVersion,
+          data: report,
+        };
+      }
+
       case "sliders.create": {
         const name = payload.name;
         if (typeof name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(name)) {
@@ -3840,6 +4007,8 @@ export function createAgenticBridge(
         execute({ type: "geometry.construct", payload: params, meta }),
       measure: (params, meta) =>
         execute({ type: "geometry.measure", payload: params, meta }),
+      stabilize: (params, meta) =>
+        execute({ type: "geometry.stabilize", payload: params ?? {}, meta }),
     },
     sliders: {
       create: (params, meta) => execute({ type: "sliders.create", payload: params, meta }),

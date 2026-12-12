@@ -67,6 +67,10 @@ export interface GgbApi {
   exists(objName: string): boolean;
   isDefined(objName: string): boolean;
   isIndependent(objName: string): boolean;
+  /** True when the user can drag the object (free or on a path, and not fixed). */
+  isMoveable?(objName: string): boolean;
+  /** Numeric element of a list object; `index` is 1-based. */
+  getListValue?(objName: string, index: number): number;
   getDefinitionString(objName: string, localized?: boolean): string;
   getCommandString(objName: string, localized?: boolean): string;
   getValueString(objName: string, localized?: boolean): string;

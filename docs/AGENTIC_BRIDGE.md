@@ -155,6 +155,7 @@ Notes:
 | --- | --- | --- | --- |
 | `geometry.construct` | `true` | `{ kind, args, name?, color?, lineThickness?, labelVisible? }` | `{ labels: string[], objects: LightspearSceneObject[] }` |
 | `geometry.measure` | `true` | `{ kind, targets: string[], keepObject?: boolean }` | `{ kind, targets, value, valueString, objectName? }` |
+| `geometry.stabilize` | `true` | `{ lock?: boolean, separate?: boolean }` | `{ checked: string[], fixed: string[], moved: string[] }` |
 
 `geometry.construct` `args` accepts `string | number | [number, number] | { x: number; y: number }`. Supported `kind` values (21):
 
@@ -181,6 +182,12 @@ Notes:
 | `rotate` | `Rotate(...)` | `[object, angle]` or `[object, angle, center]` |
 | `extremum` | `Extremum(...)` | `[polynomial]` or `[function, startX, endX]` |
 | `roots` | `Root(...)` / `Roots(...)` | `[polynomial]` (`Root`) or `[function, startX, endX]` (`Roots`) |
+
+`geometry.stabilize` makes a construction hold when its points are dragged. Use it after building a figure whose coordinates were chosen without trying it (a generated plan):
+- A point on a path that sits exactly on another point is moved along its path to where it is clear (`moved`). GeoGebra puts `Point(circle)` on the circle's first point, which is often a vertex.
+- Every movable point is nudged in two directions. If something that touches now stops touching (a point leaves the line, segment, ray or circle it lies on; two coinciding points part), the point is fixed in place (`fixed`). Incidences the construction keeps by itself survive the nudge, so properly dependent figures stay fully draggable.
+- Where a point on a path sits along its path is free, so what it happens to touch there does not count.
+- Checks incidences only, not tangency, parallels or equal lengths. Scenes with more than 40 points or 40 lines and circles are left alone.
 
 `geometry.measure`:
 - `kind`: `"distance" | "angle" | "area" | "slope"`.

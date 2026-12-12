@@ -221,8 +221,8 @@ try {
           JSON.stringify(domains) === JSON.stringify(expectedDomains),
           `domains mismatch: ${JSON.stringify(domains)}`,
         );
-        assert(docs.length === 39, `expected 39 command docs, got ${docs.length}`);
-        assert(manifest.commands.length === 39, `expected 39 manifest commands, got ${manifest.commands.length}`);
+        assert(docs.length === 40, `expected 40 command docs, got ${docs.length}`);
+        assert(manifest.commands.length === 40, `expected 40 manifest commands, got ${manifest.commands.length}`);
         assert(
           docs.some((d) => d.type === "io.importGgt"),
           "command docs missing io.importGgt",
@@ -565,6 +565,59 @@ try {
             slopeKeep.data.objectName,
           ],
         };
+      });
+
+      // 6b. geometry.stabilize: loose points are fixed, dependent figures stay draggable
+      await runTest("geometry.stabilize: loose points fixed, point on a path moved off a vertex, sound figures untouched", async () => {
+        const api = ctrl.api;
+        const build = async (commands) => {
+          await ctrl.scene.clear();
+          for (const command of commands) {
+            const res = await ctrl.objects.eval(command);
+            assert(res.ok, `setup failed: ${command}: ${JSON.stringify(res.errors)}`);
+          }
+        };
+        const sorted = (list) => [...list].sort().join(",");
+        const dist = (a, b) => Math.hypot(api.getXcoord(a) - api.getXcoord(b), api.getYcoord(a) - api.getYcoord(b));
+
+        // Thales without sliders: A, B and the centre are only on the circle by their numbers,
+        // and GeoGebra puts Point(k) on B.
+        await build(["S = (0, 0)", "A = (-4, 0)", "B = (4, 0)", "k = Circle(S, 4)", "AB = Segment(A, B)", "C = Point(k)", "tri = Polygon(A, B, C)", "g = Angle(A, C, B)"]);
+        assert(dist("C", "B") < 1e-9, "expected GeoGebra to start Point(k) on B");
+        const xmlBefore = ctrl.getXml();
+        const dry = await ctrl.geometry.stabilize({ lock: false, separate: false });
+        assert(dry.ok && dry.changed === false && ctrl.getXml() === xmlBefore, "stabilize with nothing to do changed the scene");
+        const thales = await ctrl.geometry.stabilize();
+        assert(thales.ok && thales.changed, `geometry.stabilize failed: ${JSON.stringify(thales)}`);
+        assert(sorted(thales.data.moved) === "C", `expected C to be moved off B, got ${JSON.stringify(thales.data)}`);
+        assert(dist("C", "B") > 2 && dist("C", "A") > 2 && Math.abs(dist("C", "S") - 4) < 1e-9, "C is not clear of the vertices on its circle");
+        assert(api.getYcoord("C") > 0, "C should be moved to the upper half when both sides are equally clear");
+        assert(sorted(thales.data.fixed) === "A,B,S", `expected S, A and B to be fixed, got ${JSON.stringify(thales.data.fixed)}`);
+        assert(api.isMoveable("C") && !api.isMoveable("S") && !api.isMoveable("A") && !api.isMoveable("B"), "wrong points are draggable after stabilize");
+        assertApprox(api.getValue("g"), Math.PI / 2, 1e-9, "Thales angle after stabilize");
+        api.setCoords("C", -1, -5);
+        assertApprox(api.getValue("g"), Math.PI / 2, 1e-9, "Thales angle after dragging C");
+        assert(api.getAllObjectNames().every((n) => !/^lsStabilize/.test(n)), "helper object left behind");
+        const again = await ctrl.geometry.stabilize();
+        assert(again.ok && again.changed === false, "a second stabilize changed the scene again");
+
+        // The same figure with a slider: only the free centre is loose.
+        await build(["r = Slider(2, 6, 0.5)", "SetValue(r, 4)", "t = Slider(10, 170, 1)", "SetValue(t, 60)", "S = (0, 0)", "k = Circle(S, r)", "A = (-r, 0)", "B = (r, 0)", "C = (r * cos(t * pi / 180), r * sin(t * pi / 180))"]);
+        const slid = await ctrl.geometry.stabilize();
+        assert(slid.ok && sorted(slid.data.fixed) === "S" && slid.data.moved.length === 0, `expected only S to be fixed, got ${JSON.stringify(slid.data)}`);
+
+        // A properly dependent figure keeps every free vertex draggable.
+        await build(["A = (0, 0)", "B = (8, 0)", "C = (2, 6)", "tri = Polygon(A, B, C)", "Ma = Midpoint(B, C)", "Mb = Midpoint(A, C)", "ta = Segment(A, Ma)", "tb = Segment(B, Mb)", "T = Intersect(ta, tb)"]);
+        const sound = await ctrl.geometry.stabilize();
+        assert(sound.ok && sound.changed === false && sound.data.fixed.length === 0 && sound.data.moved.length === 0, `a sound figure was changed: ${JSON.stringify(sound.data)}`);
+        assert(sorted(sound.data.checked) === "A,B,C", `expected A, B and C to be tried, got ${JSON.stringify(sound.data.checked)}`);
+        assert(api.isMoveable("A") && api.isMoveable("B") && api.isMoveable("C"), "free vertices of a sound figure are no longer draggable");
+
+        // lock: false only separates.
+        await build(["S = (0, 0)", "A = (-4, 0)", "B = (4, 0)", "k = Circle(S, 4)", "C = Point(k)"]);
+        const onlyMove = await ctrl.geometry.stabilize({ lock: false });
+        assert(onlyMove.ok && sorted(onlyMove.data.moved) === "C" && onlyMove.data.fixed.length === 0 && api.isMoveable("S"), `lock: false fixed something: ${JSON.stringify(onlyMove.data)}`);
+        return { thales: thales.data, slider: slid.data, sound: sound.data };
       });
 
       // 7. View domain: setBounds (1:1 equal aspect on XML coordSystem!), zoom, fitObjects, axes, grid, reset, screenshot
