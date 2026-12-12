@@ -892,16 +892,7 @@ export async function mountWebSimpleEngine(
       container.style.width = "";
       container.style.height = "";
       api.recalculateEnvironments();
-      const authored = viewport.authored;
-      const targetBounds = anchorLeft
-        ? liveViewport
-          ? computeResizedBounds(w, h, liveViewport, deltaLeft)
-          : null
-        : authored
-          ? fitFrameRect(authored, w, h)
-          : liveViewport
-            ? computeResizedBounds(w, h, liveViewport)
-            : null;
+      const anchoredBounds = anchorLeft && liveViewport ? computeResizedBounds(w, h, liveViewport, deltaLeft) : null;
 
       // GeoGebra's WebSimple `setSizeSimple` updates EuclidianView width asynchronously inside
       // `deferredOnResize()` (GWT Scheduler.scheduleDeferred / setTimeout 0). Calling
@@ -925,6 +916,17 @@ export async function mountWebSimpleEngine(
             settleRafId = window.requestAnimationFrame(applyWhenReady);
             return;
           }
+          // Fit against the size the engine reports now so both axes get the same scale.
+          const viewW = ev?.hasExplicitSize ? ev.canvasSize.width : w;
+          const viewH = ev?.hasExplicitSize ? ev.canvasSize.height : h;
+          const authored = viewport.authored;
+          const targetBounds = anchorLeft
+            ? anchoredBounds
+            : authored
+              ? fitFrameRect(authored, viewW, viewH)
+              : liveViewport
+                ? computeResizedBounds(viewW, viewH, liveViewport)
+                : null;
           if (targetBounds) {
             api.setCoordSystem(
               targetBounds.xmin,
@@ -938,6 +940,7 @@ export async function mountWebSimpleEngine(
         }
         viewport.markLayout();
         layoutPending = false;
+        lastLayoutAt = performance.now();
       };
       // Check right after GWT's scheduleDeferred microtask/macrotask via setTimeout(0) -> rAF
       settleTimerId = window.setTimeout(() => {
@@ -955,6 +958,26 @@ export async function mountWebSimpleEngine(
       layoutPending = false;
     }
   };
+
+  // The engine applies a new canvas size in a deferred task and keeps its pixel origin when it does;
+  // if that lands after a resize pass settled, fit the authored view again.
+  let lastLayoutAt = 0;
+  let lateRafId: number | null = null;
+  const onEngineClientEvent = (event: Record<string, unknown>) => {
+    const type = (event as { type?: unknown }).type ?? (event as unknown as unknown[])[0];
+    const recentLayout = performance.now() - lastLayoutAt < 1500;
+    if (type !== "viewPropertiesChanged" && !(type === "viewChanged2D" && recentLayout)) return;
+    if (destroyed || layoutPending || lateRafId !== null) return;
+    lateRafId = window.requestAnimationFrame(() => {
+      lateRafId = null;
+      if (!destroyed) viewport.settleLateResize();
+    });
+  };
+  try {
+    api.registerClientListener(onEngineClientEvent);
+  } catch {
+    // Older runtimes without client listeners still refit on the next resize or export.
+  }
 
   const resizeObserver = new ResizeObserver((entries) => {
     if (destroyed) return;
@@ -1012,6 +1035,15 @@ export async function mountWebSimpleEngine(
         settleTimerId = null;
       }
       resizeObserver.disconnect();
+      if (lateRafId !== null) {
+        window.cancelAnimationFrame(lateRafId);
+        lateRafId = null;
+      }
+      try {
+        api.unregisterClientListener(onEngineClientEvent);
+      } catch {
+        // Ignore cleanup errors
+      }
       try {
         api.remove();
       } catch {

@@ -158,6 +158,10 @@ function sameNumber(a: number, b: number): boolean {
   return Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
 }
 
+function sameViewSize(a: ViewFrame, b: ViewFrame): boolean {
+  return sameNumber(a.width, b.width) && sameNumber(a.height, b.height);
+}
+
 export function sameViewFrame(a: ViewFrame, b: ViewFrame): boolean {
   return (
     sameNumber(a.width, b.width) &&
@@ -202,6 +206,11 @@ function readLiveXml(api: GgbApi): string {
 export interface ViewportTracker extends EngineViewport {
   /** Live frame right after a layout-driven change; resizes call this once settled. */
   markLayout(): void;
+  /**
+   * The engine settles its canvas size asynchronously and keeps its pixel origin when it does, so a
+   * size change can land after a resize pass finished. Fits the authored view again when that happened.
+   */
+  settleLateResize(): void;
   /** Takes the current live view as authored (initial mount of a scene without its own view). */
   adoptLive(): void;
 }
@@ -226,6 +235,11 @@ export function createViewportTracker(api: GgbApi, isLayoutPending: () => boolea
     if (isLayoutPending()) return;
     const now = live();
     if (!now) return;
+    // Pans and zooms never change the canvas size; a size change is layout that landed late.
+    if (layout && !sameViewSize(now, layout)) {
+      refit();
+      return;
+    }
     if (!layout || !sameViewFrame(now, layout)) {
       authored = now;
       authoredWindow = readWindowTag(readLiveXml(api));
@@ -275,6 +289,11 @@ export function createViewportTracker(api: GgbApi, isLayoutPending: () => boolea
     refit,
     sync,
     markLayout,
+    settleLateResize() {
+      if (isLayoutPending() || !layout) return;
+      const now = live();
+      if (now && !sameViewSize(now, layout)) refit();
+    },
     adoptLive() {
       authored = live();
       authoredWindow = readWindowTag(readLiveXml(api));
