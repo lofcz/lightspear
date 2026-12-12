@@ -94,6 +94,20 @@ export interface LightspearWorkbenchMountOptions {
   maxRuntimeRetries?: number;
   /** Publishes the controller as `window.__lightspear`. Default `false`. */
   exposeGlobalController?: boolean;
+  /**
+   * Host layer over the canvas: called with an element that covers the canvas once the workbench
+   * is in the page (before the engine is ready) and with `null` on `destroy()`. The layer is
+   * click-through; give your own controls `pointer-events: auto`. Content placed there follows the
+   * canvas in every dock, so it never lands on the expression list.
+   */
+  onCanvasOverlay?: (element: HTMLElement | null) => void;
+  /**
+   * Host strip directly under the canvas: called with the element once the workbench is in the
+   * page and with `null` on `destroy()`. It takes the height of its content (at most 45 % of the
+   * stage, less when the stage is short, then it scrolls) and the canvas fits the authored view into
+   * the height that is left, so what you put there never covers the drawing.
+   */
+  onCanvasFooter?: (element: HTMLElement | null) => void;
 }
 
 export interface MountedLightspearWorkbench {
@@ -267,6 +281,8 @@ interface EmbedAppProps {
   onError: (error: Error) => void;
   onProgress?: (event: LightspearProgressEvent) => void;
   onLocaleChange: (locale: Locales) => void;
+  onCanvasOverlay?: (element: HTMLElement | null) => void;
+  onCanvasFooter?: (element: HTMLElement | null) => void;
 }
 
 function EmbedApp(props: EmbedAppProps) {
@@ -308,6 +324,8 @@ function EmbedApp(props: EmbedAppProps) {
           maxRuntimeRetries={props.maxRuntimeRetries}
           exposeGlobalController={props.exposeGlobalController}
           keyboardScope="root"
+          onCanvasOverlay={props.onCanvasOverlay}
+          onCanvasFooter={props.onCanvasFooter}
         />
       </Tooltip.Provider>
     </TypesafeI18n>
@@ -489,6 +507,8 @@ export function mountLightspearWorkbench(
           onError={handleError}
           onProgress={options.onProgress}
           onLocaleChange={handleLocaleChange}
+          onCanvasOverlay={options.onCanvasOverlay}
+          onCanvasFooter={options.onCanvasFooter}
         />,
       );
     };

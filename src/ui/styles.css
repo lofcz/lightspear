@@ -738,6 +738,35 @@ input {
   overflow: hidden;
 }
 
+/* Host slots: the embedding app's own controls, placed by the workbench so they follow the
+   canvas in every dock. The overlay is click-through; the footer takes its content's height and
+   the canvas gives that height up. */
+.ls-canvas-overlay-slot {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+}
+
+.ls-canvas-footer-slot {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 45%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.ls-canvas-footer-slot:empty {
+  display: none;
+}
+
+/* The canvas keeps most of a short stage (a phone, a split pane): the footer shrinks and scrolls
+   before the canvas gets too small for the drawing and its own controls. */
+.ls-stage > .ls-canvas-wrap {
+  min-height: min(280px, 60%);
+}
+
 .ls-canvas-host {
   position: absolute;
   inset: 0;

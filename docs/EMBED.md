@@ -104,6 +104,24 @@ GeoGebra XML stores the graphics view as pixel offsets of a canvas of one size. 
 
 `mountLightspearWorkbench` measures its own box. When it is narrower than 720 px and at least as tall as it is wide (a phone held upright, a narrow split pane), the expression list docks under the canvas instead of beside it, so the graph keeps the full width while sliders move. The hide/show list buttons then collapse the list downwards and bring it back up. The `.ls-workspace` element carries `data-dock="side" | "bottom"` for host styling.
 
+### Host controls on and under the canvas
+
+A host that adds its own controls to the workbench (share buttons, a task list) should not position them against the workbench box: the canvas moves when the list docks under it. Two mount options hand out elements the workbench places itself:
+
+| Option | Called with | Use |
+| --- | --- | --- |
+| `onCanvasOverlay` | An element covering the canvas, then `null` on `destroy()` | Floating controls. The layer is click-through; give your controls `pointer-events: auto`. |
+| `onCanvasFooter` | An element directly under the canvas, then `null` on `destroy()` | Content that must not cover the drawing. It takes its content's height (at most 45 % of the stage, then it scrolls) and the canvas fits the authored view into the rest. On a short stage the canvas keeps 280 px or 60 % of the stage, whichever is less, and the strip gets what is left. |
+
+Both are called as soon as the workbench is in the page, before the engine is ready. Render into them with `appendChild` or a React portal. Content inherits Lightspear's font and colour, so set your own on the element you add. Keyboard shortcuts of the workbench ignore keys pressed inside these elements.
+
+```ts
+const mounted = await mountLightspearWorkbench(container, {
+  onCanvasOverlay: (el) => setOverlayElement(el),
+  onCanvasFooter: (el) => setFooterElement(el),
+});
+```
+
 ## React Integration
 
 Use a cancellation flag so React StrictMode double-mounts tear down cleanly:

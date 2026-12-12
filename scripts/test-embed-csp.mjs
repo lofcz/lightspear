@@ -10,6 +10,8 @@
  *   5. Malformed commands in `initialCommands` are isolated without rolling back valid objects.
  *   6. Malformed XML in `io.importXml` returns `INVALID_XML` cleanly without corrupting the scene.
  *   7. `AbortSignal` cleanly cancels mounts (pre-aborted and in-flight) with zero DOM leaks.
+ *   9. Host slots: `onCanvasOverlay` covers the canvas in both docks, `onCanvasFooter` content takes
+ *      its height from the canvas without changing the exported view, both get `null` on destroy.
  *   8. Runtime self-repair: a 200 text/html SPA-fallback response on attempt 1 is detected
  *      immediately (< 3s, never 18s hang), emits `retrying`, and recovers automatically on attempt 2.
  */
@@ -131,6 +133,12 @@ function startStaticServer(harnessFile) {
       if (urlPath === "/" || urlPath === "/index.html") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(html);
+        return;
+      }
+      if (urlPath === "/favicon.ico") {
+        // Chromium asks for it on its own; a 404 here would count as a console error.
+        res.writeHead(204);
+        res.end();
         return;
       }
       if (urlPath === "/harness.js") {
@@ -265,10 +273,19 @@ try {
 
     // 1c. Mount with onProgress, hideLoadingOverlay, and initialCommands containing a bad command
     const progressEvents = [];
+    const slots = { overlay: null, footer: null, overlayCalls: [], footerCalls: [] };
     const mounted = await embed.mountLightspearWorkbench(host, {
       assetBaseUrl: "/lightspear-assets",
       locale: "cs",
       hideLoadingOverlay: true,
+      onCanvasOverlay: (el) => {
+        slots.overlay = el;
+        slots.overlayCalls.push(Boolean(el));
+      },
+      onCanvasFooter: (el) => {
+        slots.footer = el;
+        slots.footerCalls.push(Boolean(el));
+      },
       initialCommands: [
         "a = Slider(-3, 3, 0.1)",
         "TOTALLY_BROKEN_SYNTAX((((",
@@ -318,9 +335,96 @@ try {
       "screenshot() failed under strict CSP",
     );
 
-    // 1f. Clean destroy
+    // 1f. Host slots follow the canvas; footer content takes its height from the canvas only
+    const nextLayout = async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await new Promise((r) => setTimeout(r, 250));
+    };
+    const rectOf = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    };
+    const canvasWrap = host.querySelector(".ls-canvas-wrap");
+    assert(slots.overlay instanceof HTMLElement && slots.footer instanceof HTMLElement, "host slots were not handed out");
+    assert(
+      JSON.stringify(rectOf(slots.overlay)) === JSON.stringify(rectOf(canvasWrap)),
+      `overlay slot ${JSON.stringify(rectOf(slots.overlay))} does not cover the canvas ${JSON.stringify(rectOf(canvasWrap))}`,
+    );
+    assert(rectOf(slots.footer).height === 0, "empty footer slot takes space");
+    const slotXmlBefore = mounted.getXml();
+    const canvasBefore = rectOf(canvasWrap);
+    const sidebarBefore = rectOf(host.querySelector(".ls-sidebar"));
+    const strip = document.createElement("div");
+    strip.style.height = "120px";
+    slots.footer.appendChild(strip);
+    await nextLayout();
+    const canvasWithStrip = rectOf(canvasWrap);
+    assert(
+      canvasWithStrip.height === canvasBefore.height - 120 && canvasWithStrip.width === canvasBefore.width,
+      `footer content did not take its height from the canvas: ${JSON.stringify({ canvasBefore, canvasWithStrip })}`,
+    );
+    assert(
+      rectOf(slots.footer).top === canvasWithStrip.top + canvasWithStrip.height,
+      "footer slot is not directly under the canvas",
+    );
+    assert(
+      JSON.stringify(rectOf(host.querySelector(".ls-sidebar"))) === JSON.stringify(sidebarBefore),
+      "footer content moved the expression list",
+    );
+    assert(JSON.stringify(rectOf(slots.overlay)) === JSON.stringify(canvasWithStrip), "overlay slot did not follow the canvas");
+    assert(mounted.getXml() === slotXmlBefore, "footer content changed the exported view");
+    const liveSize = /<size width="(\d+)" height="(\d+)"/.exec(mounted.controller.api.getXML());
+    assert(
+      liveSize && Math.abs(Number(liveSize[2]) - canvasWithStrip.height) <= 4,
+      `engine canvas did not follow the footer: ${liveSize?.[0]} vs ${canvasWithStrip.height}`,
+    );
+    // A tall footer is capped and scrolls; the canvas keeps more than half of the stage.
+    strip.style.height = "2000px";
+    await nextLayout();
+    const stageRect = rectOf(host.querySelector(".ls-stage"));
+    assert(
+      rectOf(slots.footer).height <= Math.ceil(stageRect.height * 0.45) && slots.footer.scrollHeight > slots.footer.clientHeight,
+      `tall footer is not capped: ${JSON.stringify({ footer: rectOf(slots.footer), stageRect })}`,
+    );
+    strip.style.height = "120px";
+    // Narrow and upright: the list docks under the canvas, the slots stay with the canvas.
+    host.style.width = "390px";
+    host.style.height = "760px";
+    await nextLayout();
+    assert(host.querySelector(".ls-workspace").dataset.dock === "bottom", "narrow upright host did not dock the list at the bottom");
+    const dockedCanvas = rectOf(canvasWrap);
+    const dockedSidebar = rectOf(host.querySelector(".ls-sidebar"));
+    const dockedFooter = rectOf(slots.footer);
+    assert(JSON.stringify(rectOf(slots.overlay)) === JSON.stringify(dockedCanvas), "overlay slot left the canvas in the bottom dock");
+    assert(
+      dockedFooter.top === dockedCanvas.top + dockedCanvas.height && dockedFooter.top + dockedFooter.height <= dockedSidebar.top,
+      `footer slot is not between the canvas and the docked list: ${JSON.stringify({ dockedCanvas, dockedFooter, dockedSidebar })}`,
+    );
+    assert(mounted.getXml() === slotXmlBefore, "docking changed the exported view");
+    // On a short stage a tall footer shrinks before the canvas does.
+    strip.style.height = "2000px";
+    await nextLayout();
+    const shortStage = rectOf(host.querySelector(".ls-stage"));
+    const shortCanvas = rectOf(canvasWrap);
+    assert(
+      shortCanvas.height >= Math.floor(Math.min(280, shortStage.height * 0.6)) &&
+        rectOf(slots.footer).top + rectOf(slots.footer).height <= rectOf(host.querySelector(".ls-sidebar")).top,
+      `tall footer squeezed the canvas of a short stage: ${JSON.stringify({ shortStage, shortCanvas, footer: rectOf(slots.footer) })}`,
+    );
+    strip.remove();
+    host.style.width = "";
+    host.style.height = "";
+    await nextLayout();
+    assert(JSON.stringify(rectOf(canvasWrap)) === JSON.stringify(canvasBefore), "canvas did not get its height back");
+    assert(mounted.getXml() === slotXmlBefore, "removing footer content changed the exported view");
+
+    // 1g. Clean destroy
     mounted.destroy();
     assert(host.children.length === 0, "destroy() left DOM nodes in host");
+    assert(
+      slots.overlay === null && slots.footer === null && slots.overlayCalls.join() === "true,false" && slots.footerCalls.join() === "true,false",
+      `host slots were not released once: ${JSON.stringify(slots.overlayCalls)} ${JSON.stringify(slots.footerCalls)}`,
+    );
 
     return {
       progressStages: progressEvents.map((e) => `${e.stage}:${e.fraction.toFixed(2)}`),

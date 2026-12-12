@@ -114,6 +114,19 @@ export interface LightspearWorkbenchProps {
    * `root` handles them only while focus or the last pointer press is inside the workbench (embeds).
    */
   keyboardScope?: "window" | "root";
+  /**
+   * Host layer over the canvas. Called with an element that covers the canvas (click-through, so
+   * only the host's own controls take pointer events) once the workbench is in the page, and with
+   * `null` when it leaves. Content placed there follows the canvas in every dock.
+   */
+  onCanvasOverlay?: (element: HTMLElement | null) => void;
+  /**
+   * Host strip directly under the canvas. Called with the element once the workbench is in the
+   * page, and with `null` when it leaves. The strip takes the height of its content (at most 45 %
+   * of the stage, less when the stage is short, then it scrolls); the canvas gives that height up
+   * and fits the authored view again.
+   */
+  onCanvasFooter?: (element: HTMLElement | null) => void;
 }
 
 const LOCALE_META: Record<Locales, { code: string; nativeName: string }> = {
@@ -1276,6 +1289,18 @@ function hasDraggedFiles(e: React.DragEvent): boolean {
  * Main Workbench Shell
  * ========================================================================== */
 
+function notifyHostSlot(
+  listener: ((element: HTMLElement | null) => void) | undefined,
+  element: HTMLElement | null,
+): void {
+  if (!listener) return;
+  try {
+    listener(element);
+  } catch (err) {
+    console.error("[lightspear] host slot handler failed", err);
+  }
+}
+
 export function LightspearWorkbench({
   assetBaseUrl = "/engine/webSimple",
   locale,
@@ -1296,6 +1321,8 @@ export function LightspearWorkbench({
   maxRuntimeRetries,
   exposeGlobalController = true,
   keyboardScope = "window",
+  onCanvasOverlay,
+  onCanvasFooter,
 }: LightspearWorkbenchProps) {
   const { LL, setLocale: setI18nLocale } = useI18nContext();
   const sidebarCollapsed = useLightspearStore((s) => s.sidebarCollapsed);
@@ -1327,6 +1354,17 @@ export function LightspearWorkbench({
   const keyboardScopeRef = useRef(keyboardScope);
   keyboardScopeRef.current = keyboardScope;
   const lastPointerInsideRef = useRef(false);
+  // Host slots are handed out through stable callback refs so a host re-render never detaches them.
+  const onCanvasOverlayRef = useRef(onCanvasOverlay);
+  onCanvasOverlayRef.current = onCanvasOverlay;
+  const onCanvasFooterRef = useRef(onCanvasFooter);
+  onCanvasFooterRef.current = onCanvasFooter;
+  const canvasOverlaySlotRef = useCallback((element: HTMLDivElement | null) => {
+    notifyHostSlot(onCanvasOverlayRef.current, element);
+  }, []);
+  const canvasFooterSlotRef = useCallback((element: HTMLDivElement | null) => {
+    notifyHostSlot(onCanvasFooterRef.current, element);
+  }, []);
   const [dock, setDock] = useState<WorkbenchDock>("side");
   const dockRef = useRef<WorkbenchDock>(dock);
   dockRef.current = dock;
@@ -1662,6 +1700,8 @@ export function LightspearWorkbench({
       if (state.status !== "ready") return;
       if (!isInScope(e)) return;
       if (isEditableEvent(e)) return;
+      // Keys pressed on the host's own controls belong to the host.
+      if (e.target instanceof Element && e.target.closest(".ls-host-slot")) return;
       const readOnlyNow = readOnlyRef.current;
 
       const mod = e.metaKey || e.ctrlKey;
@@ -1801,7 +1841,9 @@ export function LightspearWorkbench({
               onExportPng={downloadPng}
             />
             <ActiveToolHintPill />
+            {onCanvasOverlay && <div ref={canvasOverlaySlotRef} className="ls-host-slot ls-canvas-overlay-slot" />}
           </div>
+          {onCanvasFooter && <div ref={canvasFooterSlotRef} className="ls-host-slot ls-canvas-footer-slot" />}
         </main>
 
         {isDragOver && !readOnly && (
